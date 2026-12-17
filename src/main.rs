@@ -818,7 +818,12 @@ unsafe extern "system" fn bar_wnd_proc(
                                 None
                             }
                         }
-                        HoverZone::MusicPill if allow_info_hover => Some(PopoverKind::Music),
+                        HoverZone::MusicPill
+                            if allow_info_hover
+                                && rt.state.media.state != MediaPlaybackState::Idle =>
+                        {
+                            Some(PopoverKind::Music)
+                        }
                         HoverZone::RecycleBinBtn
                             if allow_info_hover && !rt.state.suppress_bin_hover =>
                         {
@@ -920,7 +925,11 @@ unsafe extern "system" fn bar_wnd_proc(
                             open_popover(rt, PopoverKind::DateTime, true);
                         }
                     }
-                    HoverZone::MusicPill => toggle_pin(rt, PopoverKind::Music),
+                    HoverZone::MusicPill => {
+                        if rt.state.media.state != MediaPlaybackState::Idle {
+                            toggle_pin(rt, PopoverKind::Music);
+                        }
+                    }
                     HoverZone::BrightnessPill => toggle_pin(rt, PopoverKind::Brightness),
                     HoverZone::VolumePill => toggle_pin(rt, PopoverKind::Volume),
                     HoverZone::WifiPill => toggle_pin(rt, PopoverKind::Wifi),
@@ -1129,7 +1138,11 @@ unsafe extern "system" fn bar_wnd_proc(
                     if changed {
                         rt.dirty_bar = true;
                         if rt.state.open_popover == Some(PopoverKind::Music) {
-                            rt.dirty_pop = true;
+                            if rt.state.media.state == MediaPlaybackState::Idle {
+                                close_popover(rt);
+                            } else {
+                                rt.dirty_pop = true;
+                            }
                         }
                     }
                 }
@@ -1772,12 +1785,6 @@ fn handle_popover_action(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32)
                 let _ = SetCapture(rt.pop_hwnd);
             }
             apply_slider_x(rt, PopoverAction::MediaSeekBar, x_dip);
-        }
-        PopoverAction::LaunchSpotify => {
-            system::launch_shell(
-                r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
-                "",
-            );
         }
         PopoverAction::BrightnessSlider => {
             rt.state.dragging_brightness = true;

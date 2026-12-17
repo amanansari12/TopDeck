@@ -689,7 +689,6 @@ pub enum PopoverAction {
     MediaPlayPause,
     MediaNext,
     MediaSeekBar,
-    LaunchSpotify,
     BrightnessSlider,
     ToggleNightLight,
     VolumeSlider,

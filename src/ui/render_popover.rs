@@ -79,7 +79,7 @@ fn render_music_popover(canvas: &LayeredCanvas, state: &mut AppState, w: f32) {
     let track_col = rgba_t(theme.track_rgba);
     let chip_col = rgba_t(theme.inner_chip_rgba);
 
-    // True slim horizontal capsule pill when Idle (236x44)
+    // Passive fallback if ever rendered while idle (no launcher button)
     if state.media.state == MediaPlaybackState::Idle {
         canvas.fill_circle(22.0, 22.0, 12.0, chip_col);
         draw_music_note(canvas, 22.0, 22.0, muted_col);
@@ -87,43 +87,22 @@ fn render_music_popover(canvas: &LayeredCanvas, state: &mut AppState, w: f32) {
             "Nothing Playing",
             39.0,
             7.0,
-            106.0,
+            w - 50.0,
             15.0,
             &canvas.fmt_small,
             TextAlign::Left,
             text_col,
         );
         canvas.draw_text(
-            "Spotify & System idle",
+            "No active audio session",
             39.0,
             22.0,
-            106.0,
+            w - 50.0,
             14.0,
             &canvas.fmt_small,
             TextAlign::Left,
             muted_col,
         );
-        let btn = RectF {
-            x: w - 90.0,
-            y: 9.0,
-            w: 80.0,
-            h: 26.0,
-        };
-        canvas.fill_round_rect(btn.x, btn.y, btn.w, btn.h, 13.0, rgb_a(theme.accent2_rgb, 0.92));
-        canvas.draw_text(
-            "Spotify",
-            btn.x,
-            btn.y,
-            btn.w,
-            btn.h,
-            &canvas.fmt_small,
-            TextAlign::Center,
-            rgb_a(theme.dark_on_accent, 1.0),
-        );
-        state.popover_actions.push(HitAction {
-            rect: btn,
-            action: PopoverAction::LaunchSpotify,
-        });
         return;
     }
 

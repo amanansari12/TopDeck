@@ -18,11 +18,11 @@ Designed to stay minimal, crisp, and fast without replacing or locking you out o
 
 ## Download (Windows 10 / 11)
 
-Grab the latest pre-built release directly from **[GitHub Releases](https://github.com/amanansari12/TopDeck/releases/latest)**:
+Grab the latest pre-built release directly from **[Latest GitHub Release](https://github.com/amanansari12/TopDeck/releases/latest)**:
 
-- **Windows Installer (Recommended):** [Download `TopDeck-Setup-0.1.0-win64.exe`](https://github.com/amanansari12/TopDeck/releases/download/v0.1.0/TopDeck-Setup-0.1.0-win64.exe)  
+- **Windows Installer (Recommended):** [Download Latest `TopDeck-Setup-1.0.0-win64.exe`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-Setup-1.0.0-win64.exe)  
   Installs to `%LOCALAPPDATA%\Programs\TopDeck`, adds Start Menu & Desktop shortcuts, and registers an uninstaller in Windows **Installed Apps**.
-- **Portable ZIP:** [Download `TopDeck-0.1.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/download/v0.1.0/TopDeck-0.1.0-win64-portable.zip)  
+- **Portable ZIP:** [Download Latest `TopDeck-1.0.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-1.0.0-win64-portable.zip)  
   Extract and run `TopDeck.exe` directly with no installation.
 
 > **Note on Windows SmartScreen ("Windows protected your PC"):**  
@@ -31,10 +31,10 @@ Grab the latest pre-built release directly from **[GitHub Releases](https://gith
 > - **100% Open Source & Non-Intrusive:** All source code (`src/` and `installer/`) is fully visible in this repository—zero telemetry, no administrator rights required, and no Windows system files are modified. You can exit anytime (`Ctrl + Alt + Q` or `Shift + Right-Click`) or uninstall cleanly from Windows **Installed Apps**.
 > - **Prefer to compile yourself?** Follow [Build from Source](#build-from-source) below to produce the exact same binary locally.
 
-### Verify Download Checksums (`SHA-256`, `v0.1.0`)
+### Verify Download Checksums (`SHA-256`, `v1.0.0`)
 Verify downloaded files in PowerShell with `Get-FileHash <filename> -Algorithm SHA256`:
-- `TopDeck-Setup-0.1.0-win64.exe`: `F7D3DD01FA74B0AADE9300C1A6D4B570043CC4C35A6FB2443185360C91124A85`
-- `TopDeck-0.1.0-win64-portable.zip`: `B480F51A566B1E82ED39B832533324D9B8327D9B9134E`
+- `TopDeck-Setup-1.0.0-win64.exe`: `15389C47458D3A88D9EA456AE8BDEF3C47835DABD9D5544C2869E6550AC5189A`
+- `TopDeck-1.0.0-win64-portable.zip`: `2AFE4984E70BAED46187FE52D5AFF01753D51DFFAAF3BA87DD44C8258C4F82B9`
 
 ---
 

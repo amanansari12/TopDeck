@@ -221,7 +221,7 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
             w: music_w,
             h: pill_h,
         };
-        let music_hover = state.hover_zone == HoverZone::MusicPill;
+        let music_hover = !is_idle && state.hover_zone == HoverZone::MusicPill;
         if !is_unified && !is_minimal {
             canvas.draw_glass_surface(cur_left, pill_y, music_w, pill_h, pill_r, &theme, false);
         } else if music_hover {
@@ -299,7 +299,9 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
                 );
             }
         }
-        state.bar_hitboxes.push((music_rect.clone(), HoverZone::MusicPill));
+        if !is_idle {
+            state.bar_hitboxes.push((music_rect.clone(), HoverZone::MusicPill));
+        }
         if !is_unified {
             state.bar_island_rects.push((music_rect, pill_r));
         }
