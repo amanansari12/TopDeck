@@ -1,5 +1,7 @@
 # Rust build artifacts (binaries, .pdb, incremental cache)
 /target/
+/installer/target/
+/dist/
 **/*.rs.bk
 
 # OS / editor clutter

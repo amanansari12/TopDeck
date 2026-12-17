@@ -1,33 +1,182 @@
-# AuraBar (Pure Rust)
+# TopDeck
 
-A lightweight, Linux-style Windows taskbar bar written in **Pure Rust** using Win32, Direct2D, DirectWrite, WinRT SMTC, Core Audio, DDC/CI + WMI, and Native WLAN APIs.
+A lightweight, Linux-style taskbar and status bar replacement for **Windows 10 / 11**, written in **Pure Rust** directly on top of Win32, Direct2D, DirectWrite, WinRT SMTC, Windows Core Audio, DDC/CI + WMI, and Native WLAN APIs.
 
-## Features Implemented
-- **Safe Testing Mode:** Floats as an always-on-top (`HWND_TOPMOST | WS_EX_NOACTIVATE`) top pill bar alongside your existing Windows taskbar—never locks you out. Press **`Ctrl + Alt + Q`** or **right-click** the bar to exit cleanly.
-- **Left Island (App Icons + 4-Dot Drawer + Inline `+`):**
-  - App icons for **Chrome**, **File Explorer**, **WhatsApp**, and **VS Code** on the same screen (`Alt + Tab` keeps working across everything).
-  - Click any icon (or scroll wheel over the icons) to focus/launch that app.
-  - Click **`+`** to add more app tabs inline (**Terminal**, **Spotify**, **Notepad**).
-  - Click the **4-dotted icon** to shrink/pin the tabs strip; hover over the 4-dotted icon when shrunk to temporarily peek/open the tabs.
-- **Center Island (Music + Date/Time):**
-  - **Music Pill:** Reads live **Spotify** and **Windows System Media (SMTC)** sessions across 3 states (**Playing** with live equalizer, **Paused** with dimmed art/flat equalizer, and **Compact Idle Pill** when nothing is playing). Hovering opens the pill-shaped control box on top of fullscreen apps.
-  - **Date & Time Pill:** Click-only (does not open on hover) to open an interactive monthly calendar.
-- **Right Island (Hardware & Status):**
-  - **Brightness:** Scroll directly or hover to drag slider (DDC/CI external monitors + WMI internal laptop displays).
-  - **Volume:** Scroll directly or hover to drag slider / mute via Windows Core Audio (`IAudioEndpointVolume`).
-  - **Wi-Fi:** Shows live connected SSID & signal, hover to see nearby networks and connect.
-  - **Battery:** Shows live charge %, AC status, remaining time, and switches Windows Power Mode (`Saver` / `Balanced` / `Turbo`).
+Designed to stay minimal, crisp, and fast without replacing or locking you out of the Windows shell.
 
-## Build & Run
+---
 
-1. Install Rust (if not already installed):
+## Download (Windows 10 / 11)
+
+Grab the latest pre-built release directly from **[GitHub Releases](https://github.com/amanansari12/TopDeck/releases/latest)**:
+
+- **Windows Installer (Recommended):** [Download `TopDeck-Setup-0.1.0-win64.exe`](https://github.com/amanansari12/TopDeck/releases/download/v0.1.0/TopDeck-Setup-0.1.0-win64.exe)  
+  Installs to `%LOCALAPPDATA%\Programs\TopDeck`, adds Start Menu & Desktop shortcuts, and registers an uninstaller in Windows **Installed Apps**.
+- **Portable ZIP:** [Download `TopDeck-0.1.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/download/v0.1.0/TopDeck-0.1.0-win64-portable.zip)  
+  Extract and run `TopDeck.exe` directly with no installation.
+
+---
+
+## Key Features
+
+### Flexible Bar Positioning & Auto-Hide
+- **Top or Bottom Docking:** Switch live between **Top Bar** (default) and **Bottom Bar** in Settings. Popovers automatically open downward from the top or upward from the bottom.
+- **AppBar Workspace Reservation:** Registers via `SHAppBarMessage` when pinned so maximized windows do not overlap the bar.
+- **Flicker-Free Auto-Hide:** Collapses into a thin centered edge strip when idle (`Ctrl + Alt + P` or the Pin toggle button) and reveals smoothly on hover without overlapping the bar and popovers.
+- **Fullscreen Awareness:** Automatically drops beneath fullscreen videos, browsers, and games when enabled.
+
+### Start Button & App Dock
+- **Optional Start Button:** Standalone Windows Start pill placed cleanly to the left of the app dock (toggleable in Settings).
+- **Live Running & Pinned Apps:** Displays pinned apps alongside open windows with clean names (no `.exe` clutter), native app icons (including Store/UWP and desktop apps), and an active dot indicator.
+- **Hover Window Previews:** Hovering over an open app icon displays a preview card with one-click **Pin / Unpin** and **Close** actions without leaving your current window.
+- **Inline App Drawer (`+`):** Add or pin extra apps from the inline launcher popover.
+
+### Music & Per-App Audio Controls
+- **Live Media Integration:** Reads active **Spotify** and **Windows System Media (SMTC)** sessions (`Playing`, `Paused`, and compact idle states).
+- **Interactive Media Card:** Shows track title, artist/source, live playback state, **seekable progress timeline** (click or drag to seek), transport buttons (Previous / Play-Pause / Next), master volume, and **per-app volume sliders**.
+
+### Interactive Wi-Fi Manager (Native WLAN)
+- **Live Connection Status:** Displays the active SSID and signal strength directly on the bar.
+- **Click-Only Network Modal:**
+  - **Wi-Fi Radio On/Off** toggle directly inside the card.
+  - Multi-stage background scan (`WlanScan`) listing all visible networks in a **scrollable** list.
+  - **Inline Password Drawer** with keyboard typing and `Ctrl + V` clipboard paste support.
+  - **Connect**, **Disconnect**, and **Forget** actions for saved/new profiles.
+
+### System & Hardware Modules
+- **System Monitor (`CPU` / `RAM` / `Net`):** Real-time processor load, memory percentage, and download speed on the bar, with a detailed System Monitor card on click.
+- **Display Brightness:** Scroll directly on the pill or click to open the slider card (supports external monitors via **DDC/CI** and laptop internal displays via **WMI**).
+- **Volume & App Mixer:** Scroll on the pill or click to control master volume/mute and individual app sessions via **Windows Core Audio**.
+- **Battery:** Clean battery percentage indicator in the right island.
+- **Recycle Bin:** Item indicator with hover preview to **Empty** and single-click shortcut to open the Recycle Bin.
+- **Date & Time Calendar:** Click-only monthly calendar popover with Previous / Next month navigation and quick **Today** jump.
+
+### Themes & Live Settings Studio (`TopDeck Settings`)
+All changes apply live with zero restart required across **4 Settings tabs**:
+
+1. **Themes & Glass** — 6 built-in themes:
+   - `Obsidian Glass` (dark slate)
+   - `Frosted Snow` (light theme)
+   - `Win11 Mica Dark`
+   - `Tokyo Night`
+   - `OLED Pitch`
+   - `Nordic Slate`
+2. **Bar Style & Shape** — 5 layout styles + corner radius slider (`4px` to `16px`) + Top/Bottom position switcher:
+   - `3-Island Pills` — Floating Left, Center & Right pills
+   - `Unified Waybar` — Edge-to-edge Linux-style bar
+   - `Dynamic Notch` — Tight centered macOS-style cluster
+   - `Borderless Clear` — Zero pill background until hovered
+   - `Cyber Crisp` — Sharp corners with crisp accent borders
+3. **Modules & Order** — Toggle each module live:
+   - Start Button, Date & Time Pill, Music & Media Pill, CPU & RAM Usage, Network Down Speed, Display Brightness, Volume & App Mixer, Wi-Fi Network, Battery, Recycle Bin
+4. **Apps & System** — Behavior toggles & **Run TopDeck on Windows Startup** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
+
+---
+
+## Controls & Shortcuts
+
+### Mouse Actions
+| Target | Action | Behavior |
+|---|---|---|
+| **App Icon** | Left-Click | Focus window or launch app |
+| **App Icon** | Right-Click | Pin / Unpin app |
+| **App Icon** | Middle-Click | Close app window cleanly without switching away |
+| **App Icon** | Scroll Wheel | Cycle through open/pinned apps |
+| **App Icon** | Hover | Open window preview card with Pin & Close buttons |
+| **Brightness / Volume** | Scroll Wheel | Adjust brightness (`±5%`) or volume directly |
+| **Brightness / Volume / Stats** | Left-Click | Open detailed control/monitor card |
+| **Wi-Fi / Date & Time** | Left-Click | Open interactive Wi-Fi manager / Calendar |
+| **Music / Recycle Bin** | Hover / Click | Open popover card (clicking Music/Pin locks popover open) |
+| **Empty Bar Area** | `Shift + Right-Click` | Exit TopDeck safely |
+
+### Keyboard Shortcuts
+| Shortcut | Action |
+|---|---|
+| `Ctrl + Alt + P` | Toggle **Pin** vs **Auto-Hide** mode |
+| `Ctrl + Alt + Q` | Exit TopDeck cleanly |
+
+---
+
+## Build & Run (Windows 10 / 11)
+
+Because TopDeck interfaces directly with native Windows APIs, it compiles and runs on **Windows 10 / 11** only.
+
+### Prerequisites
+1. **Rust toolchain** (`rustup` / `cargo`):
    ```powershell
    winget install Rustlang.Rustup
    ```
-   *(Restart your terminal after installing so `cargo` is on `PATH`, and ensure Visual Studio "Desktop development with C++" build tools are installed.)*
+2. **Visual Studio C++ Build Tools** (required by the `windows` crate MSVC linker):
+   - Install **Visual Studio** or **Visual Studio Build Tools** with the **"Desktop development with C++"** workload and the **Windows 10/11 SDK**.
 
-2. Build and run:
-   ```powershell
-   cd aurabar
-   cargo run --release
-   ```
+### Build from Source
+```powershell
+git clone https://github.com/amanansari12/TopDeck.git
+cd TopDeck
+cargo build --release
+```
+
+Run the compiled executable:
+```powershell
+.\target\release\topdeck.exe
+```
+Or package both the Windows installer and portable ZIP into `dist\`:
+```powershell
+.\package.ps1
+```
+
+*(If building from a plain terminal instead of the Developer PowerShell for VS, ensure `cl.exe` / `link.exe` from MSVC and the Windows SDK `Lib`/`Include` paths are on your environment, or launch from **Developer PowerShell for VS**.)*
+
+---
+
+## Configuration & Data Storage
+
+TopDeck persists user preferences automatically with no manual config editing needed:
+
+- **Settings file:** `%APPDATA%\topdeck\settings.tsv` *(automatically migrates legacy `%APPDATA%\aurabar\settings.tsv` on first read if present)*
+- **Pinned apps:** `%APPDATA%\topdeck\pins.tsv`
+- **Windows Startup entry (optional):** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`TopDeck`)
+
+---
+
+## Project Architecture
+
+```text
+TopDeck/
+├── Cargo.toml                  # Package manifest (windows = "0.58", size/LTO release profile)
+├── Cargo.lock                  # Reproducible dependency lockfile
+├── build.rs                    # Compiles Windows icon, DPI manifest & version metadata
+├── package.ps1                 # Builds dist\ installer & portable ZIP release artifacts
+├── .gitignore                  # Excludes /target/, /installer/target/, /dist/ & local clutter
+├── assets/
+│   ├── topdeck.ico             # Multi-resolution Windows app icon
+│   ├── topdeck.manifest        # PerMonitorV2 DPI & Windows 10/11 app manifest
+│   └── topdeck.rc              # Win32 resource script (icon, manifest, version info)
+├── installer/
+│   ├── Cargo.toml              # Standalone Pure Rust Windows Setup & Uninstaller package
+│   ├── build.rs & setup.rc     # Embeds TopDeck icon & installer metadata
+│   └── src/main.rs             # Self-contained installer, shortcuts & Installed Apps uninstaller
+└── src/
+    ├── main.rs                 # Win32 message loops, AppBar docking, hotkeys, event routing
+    ├── state.rs                # Themes, styles, modules, settings/pins persistence, app state
+    ├── ui/
+    │   ├── mod.rs              # UI module exports
+    │   ├── canvas.rs           # WS_EX_LAYERED + Direct2D ID2D1DCRenderTarget + UpdateLayeredWindow
+    │   ├── render_bar.rs       # Top/bottom bar layout, Start pill, app dock, status islands
+    │   ├── render_popover.rs   # Music mixer, Wi-Fi manager, calendar, stats, preview & sliders
+    │   └── render_settings.rs  # TopDeck Settings studio (4 tabs, theme cards, toggles, sliders)
+    └── windows_api/
+        ├── mod.rs              # Native backend exports
+        ├── audio.rs            # Windows Core Audio master & per-app session mixer
+        ├── brightness.rs       # DDC/CI external monitor & WMI laptop brightness control
+        ├── media.rs            # Async WinRT SMTC worker (Spotify & system media sessions)
+        └── system.rs           # WLAN API, CPU/RAM/Net sampler, app icons/windows, Recycle Bin, Startup
+```
+
+---
+
+## Tech Stack
+- **Language:** Pure Rust (Edition 2021)
+- **Windows Bindings:** [`windows`](https://crates.io/crates/windows) `0.58`
+- **Graphics & Text:** Direct2D (`ID2D1DCRenderTarget`), DirectWrite, WIC, Layered Windows (`UpdateLayeredWindow`)
+- **System Integration:** Win32 `SHAppBarMessage`, WinRT `GlobalSystemMediaTransportControls`, Core Audio (`IAudioEndpointVolume` / `IAudioSessionManager2`), Native Wi-Fi (`wlanapi`), DDC/CI + WMI, IP Helper API

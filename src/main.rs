@@ -9,7 +9,7 @@ use std::ffi::c_void;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -30,7 +30,7 @@ use windows::Win32::UI::Shell::{
 const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
+    GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_BOTTOM,
     HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE, MSG, SM_CXSCREEN, SM_CYSCREEN,
@@ -118,6 +118,7 @@ fn main() {
 
     let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+    let app_icon = unsafe { LoadIconW(hinstance, PCWSTR(1usize as *const u16)).unwrap_or_default() };
 
     let bar_class = w!("TopDeckMainWindow");
     let pop_class = w!("TopDeckPopoverWindow");
@@ -128,6 +129,7 @@ fn main() {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(bar_wnd_proc),
             hInstance: hinstance.into(),
+            hIcon: app_icon,
             hCursor: cursor,
             lpszClassName: bar_class,
             ..Default::default()
@@ -138,6 +140,7 @@ fn main() {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(pop_wnd_proc),
             hInstance: hinstance.into(),
+            hIcon: app_icon,
             hCursor: cursor,
             lpszClassName: pop_class,
             ..Default::default()
@@ -148,6 +151,7 @@ fn main() {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(settings_wnd_proc),
             hInstance: hinstance.into(),
+            hIcon: app_icon,
             hCursor: cursor,
             lpszClassName: set_class,
             ..Default::default()
