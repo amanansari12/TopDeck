@@ -1,8 +1,18 @@
 # TopDeck
 
+![TopDeck — Pure Rust Taskbar for Windows 11](img/topdeck-hero.png)
+
 A lightweight, Linux-style taskbar and status bar replacement for **Windows 10 / 11**, written in **Pure Rust** directly on top of Win32, Direct2D, DirectWrite, WinRT SMTC, Windows Core Audio, DDC/CI + WMI, and Native WLAN APIs.
 
 Designed to stay minimal, crisp, and fast without replacing or locking you out of the Windows shell.
+
+---
+
+## Preview
+
+| Music, Audio & Native Wi-Fi | Themes, Bar Styles & Top/Bottom Docking |
+| :---: | :---: |
+| ![Music, Audio & Native Wi-Fi](img/topdeck-music-wifi.png) | ![6 Themes & 5 Bar Styles](img/topdeck-themes-styles.png) |
 
 ---
 
@@ -159,6 +169,10 @@ TopDeck/
 ├── build.rs                    # Compiles Windows icon, DPI manifest & version metadata
 ├── package.ps1                 # Builds dist\ installer & portable ZIP release artifacts
 ├── .gitignore                  # Excludes /target/, /installer/target/, /dist/ & local clutter
+├── img/                        # Showcase banners & preview graphics for GitHub / LinkedIn
+│   ├── topdeck-hero.png
+│   ├── topdeck-music-wifi.png
+│   └── topdeck-themes-styles.png
 ├── assets/
 │   ├── topdeck.ico             # Multi-resolution Windows app icon
 │   ├── topdeck.manifest        # PerMonitorV2 DPI & Windows 10/11 app manifest
