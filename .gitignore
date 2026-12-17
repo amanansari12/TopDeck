@@ -1,0 +1,7 @@
+# Rust build artifacts (binaries, .pdb, incremental cache)
+/target/
+**/*.rs.bk
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db

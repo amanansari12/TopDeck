@@ -1,0 +1,2306 @@
+#![windows_subsystem = "windows"]
+
+mod state;
+mod ui;
+mod windows_api;
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ValidateRect;
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{
+    SHAppBarMessage, ABE_BOTTOM, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
+    ABN_FULLSCREENAPP, ABN_POSCHANGED, APPBARDATA,
+};
+const WM_MOUSELEAVE: u32 = 0x02A3;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
+    GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_BOTTOM,
+    HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR, WM_DESTROY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+const WM_APPBAR_CALLBACK: u32 = WM_USER + 101;
+
+use state::{
+    AppSettings, AppState, BarPosition, BehaviorToggle, HoverZone, MediaPlaybackState,
+    MediaSource, ModuleToggle, PopoverAction, PopoverKind, WifiInfo,
+};
+use ui::canvas::LayeredCanvas;
+use ui::render_bar::{render_bar, BAR_HEIGHT_DIP, HIDDEN_STRIP_DIP};
+use ui::render_popover::{popover_dimensions, render_popover};
+use ui::render_settings::{render_settings_window, SETTINGS_H_DIP, SETTINGS_W_DIP};
+use windows_api::audio;
+use windows_api::brightness;
+use windows_api::media::{start_media_worker, MediaBridge, MediaCommand};
+use windows_api::system;
+
+enum WifiTaskResult {
+    ScanPartial(WifiInfo),
+    Scanned(WifiInfo),
+    PowerToggled(Result<WifiInfo, String>),
+    Connected(String, Result<WifiInfo, String>),
+    Disconnected(WifiInfo),
+    Forgot(WifiInfo),
+}
+
+struct AppRuntime {
+    state: AppState,
+    bar_hwnd: HWND,
+    pop_hwnd: HWND,
+    settings_hwnd: HWND,
+    bar_canvas: LayeredCanvas,
+    pop_canvas: LayeredCanvas,
+    settings_canvas: LayeredCanvas,
+    media_bridge: MediaBridge,
+    wifi_tx: mpsc::Sender<WifiTaskResult>,
+    wifi_rx: mpsc::Receiver<WifiTaskResult>,
+    sys_sampler: system::SystemStatsSampler,
+    dpi_scale: f32,
+    screen_w_px: i32,
+    screen_h_px: i32,
+    bar_y_px: i32,
+    appbar_registered: bool,
+    tick_counter: u32,
+    was_lbutton_down: bool,
+    was_pin_hotkey_down: bool,
+    dirty_bar: bool,
+    dirty_pop: bool,
+    dirty_settings: bool,
+}
+
+thread_local! {
+    static RUNTIME: RefCell<Option<AppRuntime>> = const { RefCell::new(None) };
+}
+
+fn with_runtime<F: FnOnce(&mut AppRuntime)>(f: F) {
+    RUNTIME.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(ref mut rt) = *guard {
+                f(rt);
+            }
+        }
+    });
+}
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    let dpi_scale = unsafe { (GetDpiForSystem() as f32 / 96.0).max(1.0) };
+    let screen_w_px = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let screen_h_px = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    let bar_h_px = (BAR_HEIGHT_DIP * dpi_scale).round() as i32;
+    let reserved_h_px = (BAR_HEIGHT_DIP * dpi_scale).round() as i32;
+    let mut bar_y_px = 0;
+
+    let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+
+    let bar_class = w!("TopDeckMainWindow");
+    let pop_class = w!("TopDeckPopoverWindow");
+    let set_class = w!("TopDeckSettingsWindow");
+
+    unsafe {
+        let wc_bar = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(bar_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: cursor,
+            lpszClassName: bar_class,
+            ..Default::default()
+        };
+        RegisterClassW(&wc_bar);
+
+        let wc_pop = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(pop_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: cursor,
+            lpszClassName: pop_class,
+            ..Default::default()
+        };
+        RegisterClassW(&wc_pop);
+
+        let wc_set = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(settings_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: cursor,
+            lpszClassName: set_class,
+            ..Default::default()
+        };
+        RegisterClassW(&wc_set);
+    }
+
+    let bar_ex_style =
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    let set_ex_style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+
+    let bar_hwnd = unsafe {
+        CreateWindowExW(
+            bar_ex_style,
+            bar_class,
+            w!("TopDeck"),
+            WS_POPUP,
+            0,
+            bar_y_px,
+            screen_w_px,
+            bar_h_px,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .expect("Failed to create TopDeck window")
+    };
+
+    let pop_hwnd = unsafe {
+        CreateWindowExW(
+            bar_ex_style,
+            pop_class,
+            w!("TopDeckPopover"),
+            WS_POPUP,
+            0,
+            bar_y_px + bar_h_px,
+            340,
+            220,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .expect("Failed to create TopDeck popover window")
+    };
+
+    let set_w_px = (SETTINGS_W_DIP * dpi_scale).round() as i32;
+    let set_h_px = (SETTINGS_H_DIP * dpi_scale).round() as i32;
+    let set_x_px = ((screen_w_px - set_w_px) / 2).max(0);
+    let set_y_px = ((screen_h_px - set_h_px) / 2).max(0);
+    let settings_hwnd = unsafe {
+        CreateWindowExW(
+            set_ex_style,
+            set_class,
+            w!("TopDeck Settings"),
+            WS_POPUP,
+            set_x_px,
+            set_y_px,
+            set_w_px,
+            set_h_px,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .expect("Failed to create TopDeck settings window")
+    };
+
+    let mut state = AppState::new();
+    let appbar_top = register_and_place_appbar(
+        bar_hwnd,
+        state.settings.position,
+        screen_w_px,
+        screen_h_px,
+        reserved_h_px,
+    );
+    bar_y_px = appbar_top;
+    let initial_appbar = true;
+
+    let (time_str, date_str, y, m, d) = system::read_local_datetime();
+    state.time_str = time_str;
+    state.date_str = date_str;
+    state.today_year = y;
+    state.today_month = m;
+    state.today_day = d;
+    state.cal_year = y;
+    state.cal_month = m;
+    state.audio = audio::read_audio();
+    state.brightness.level_pct = brightness::read_brightness();
+    state.wifi = system::read_wifi();
+    state.battery = system::read_battery(state.battery.power_mode);
+    state.recycle_bin = system::read_recycle_bin();
+    let mut sys_sampler = system::SystemStatsSampler::new();
+    state.sys_stats = sys_sampler.sample();
+    state.sync_open_windows(&system::scan_open_windows());
+
+    let mut bar_canvas =
+        LayeredCanvas::new(dpi_scale).expect("Direct2D init failed");
+    bar_canvas.ensure_size(screen_w_px, bar_h_px);
+    let pop_canvas =
+        LayeredCanvas::new(dpi_scale).expect("Direct2D popover init failed");
+    let settings_canvas =
+        LayeredCanvas::new(dpi_scale).expect("Direct2D settings init failed");
+
+    let media_bridge = start_media_worker();
+    let (wifi_tx, wifi_rx) = mpsc::channel();
+
+    RUNTIME.with(|cell| {
+        *cell.borrow_mut() = Some(AppRuntime {
+            state,
+            bar_hwnd,
+            pop_hwnd,
+            settings_hwnd,
+            bar_canvas,
+            pop_canvas,
+            settings_canvas,
+            media_bridge,
+            wifi_tx,
+            wifi_rx,
+            sys_sampler,
+            dpi_scale,
+            screen_w_px,
+            screen_h_px,
+            bar_y_px,
+            appbar_registered: initial_appbar,
+            tick_counter: 0,
+            was_lbutton_down: false,
+            was_pin_hotkey_down: false,
+            dirty_bar: true,
+            dirty_pop: false,
+            dirty_settings: false,
+        });
+    });
+
+    with_runtime(|rt| {
+        redraw_bar(rt);
+        maybe_schedule_bar_hide(rt);
+    });
+
+    unsafe {
+        let _ = ShowWindow(bar_hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(
+            bar_hwnd,
+            HWND_TOPMOST,
+            0,
+            bar_y_px,
+            screen_w_px,
+            bar_h_px,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = SetTimer(bar_hwnd, 1, 50, None);
+    }
+
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = KillTimer(bar_hwnd, 1);
+        remove_appbar(bar_hwnd);
+        CoUninitialize();
+    }
+}
+
+fn register_and_place_appbar(
+    hwnd: HWND,
+    pos: BarPosition,
+    screen_w_px: i32,
+    screen_h_px: i32,
+    reserved_h_px: i32,
+) -> i32 {
+    unsafe {
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: hwnd,
+            uCallbackMessage: WM_APPBAR_CALLBACK,
+            ..Default::default()
+        };
+        SHAppBarMessage(ABM_NEW, &mut abd);
+    }
+    set_appbar_pos(hwnd, pos, screen_w_px, screen_h_px, reserved_h_px)
+}
+
+fn set_appbar_pos(
+    hwnd: HWND,
+    pos: BarPosition,
+    screen_w_px: i32,
+    screen_h_px: i32,
+    reserved_h_px: i32,
+) -> i32 {
+    unsafe {
+        let mut abd = match pos {
+            BarPosition::Top => APPBARDATA {
+                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                hWnd: hwnd,
+                uEdge: ABE_TOP,
+                rc: RECT {
+                    left: 0,
+                    top: 0,
+                    right: screen_w_px,
+                    bottom: reserved_h_px,
+                },
+                ..Default::default()
+            },
+            BarPosition::Bottom => APPBARDATA {
+                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                hWnd: hwnd,
+                uEdge: ABE_BOTTOM,
+                rc: RECT {
+                    left: 0,
+                    top: (screen_h_px - reserved_h_px).max(0),
+                    right: screen_w_px,
+                    bottom: screen_h_px,
+                },
+                ..Default::default()
+            },
+        };
+        SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+        match pos {
+            BarPosition::Top => abd.rc.bottom = abd.rc.top + reserved_h_px,
+            BarPosition::Bottom => abd.rc.top = abd.rc.bottom - reserved_h_px,
+        }
+        SHAppBarMessage(ABM_SETPOS, &mut abd);
+        abd.rc.top
+    }
+}
+
+fn remove_appbar(hwnd: HWND) {
+    unsafe {
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: hwnd,
+            ..Default::default()
+        };
+        SHAppBarMessage(ABM_REMOVE, &mut abd);
+    }
+}
+
+fn redraw_bar(rt: &mut AppRuntime) {
+    let w_dip = rt.screen_w_px as f32 / rt.dpi_scale;
+    if rt.bar_canvas.begin_frame() {
+        render_bar(&rt.bar_canvas, &mut rt.state, w_dip);
+        rt.bar_canvas.end_frame_and_present(rt.bar_hwnd);
+    }
+    rt.dirty_bar = false;
+}
+
+fn visible_bar_y_px(rt: &AppRuntime, slot_top_px: Option<i32>) -> i32 {
+    let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+    match slot_top_px {
+        Some(top) => top,
+        None => match rt.state.settings.position {
+            BarPosition::Top => 0,
+            BarPosition::Bottom => (rt.screen_h_px - bar_h_px).max(0),
+        },
+    }
+}
+
+fn work_area_rect(screen_w_px: i32, screen_h_px: i32) -> RECT {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: screen_w_px,
+        bottom: screen_h_px,
+    };
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut rc as *mut RECT as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    rc
+}
+
+fn ensure_appbar_registered(rt: &mut AppRuntime) -> i32 {
+    let reserved_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+    if !rt.appbar_registered {
+        rt.appbar_registered = true;
+        register_and_place_appbar(
+            rt.bar_hwnd,
+            rt.state.settings.position,
+            rt.screen_w_px,
+            rt.screen_h_px,
+            reserved_h_px,
+        )
+    } else {
+        set_appbar_pos(
+            rt.bar_hwnd,
+            rt.state.settings.position,
+            rt.screen_w_px,
+            rt.screen_h_px,
+            reserved_h_px,
+        )
+    }
+}
+
+fn ensure_appbar_removed(rt: &mut AppRuntime) {
+    if rt.appbar_registered {
+        remove_appbar(rt.bar_hwnd);
+        rt.appbar_registered = false;
+    }
+}
+
+fn set_bar_hidden(rt: &mut AppRuntime, hidden: bool) {
+    rt.state.bar_hidden = hidden;
+    if hidden {
+        // Release AppBar work-area so apps regain full screen while Auto-Hide is collapsed
+        ensure_appbar_removed(rt);
+        let strip_h_px = (HIDDEN_STRIP_DIP * rt.dpi_scale).round().max(4.0) as i32;
+        let wa = work_area_rect(rt.screen_w_px, rt.screen_h_px);
+        rt.bar_y_px = match rt.state.settings.position {
+            BarPosition::Top => wa.top,
+            BarPosition::Bottom => (wa.bottom - strip_h_px).max(0),
+        };
+        rt.bar_canvas.ensure_size(rt.screen_w_px, strip_h_px);
+        unsafe {
+            let _ = SetWindowPos(
+                rt.bar_hwnd,
+                HWND_TOPMOST,
+                0,
+                rt.bar_y_px,
+                rt.screen_w_px,
+                strip_h_px,
+                SWP_NOACTIVATE,
+            );
+        }
+    } else {
+        // Reserve AppBar slot even in Auto-Hide when hovered so bar never overlaps Taskbar or Apps
+        rt.state.sync_open_windows(&system::scan_open_windows());
+        let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+        let top = ensure_appbar_registered(rt);
+        rt.bar_y_px = visible_bar_y_px(rt, Some(top));
+        rt.state.bar_hide_deadline = None;
+        rt.bar_canvas.ensure_size(rt.screen_w_px, bar_h_px);
+        unsafe {
+            let _ = SetWindowPos(
+                rt.bar_hwnd,
+                HWND_TOPMOST,
+                0,
+                rt.bar_y_px,
+                rt.screen_w_px,
+                bar_h_px,
+                SWP_NOACTIVATE,
+            );
+        }
+        rt.state.cursor_in_bar = cursor_in_bar_band(rt);
+    }
+    redraw_bar(rt);
+}
+
+fn apply_bar_position_change(rt: &mut AppRuntime) {
+    close_popover(rt);
+    ensure_appbar_removed(rt);
+    set_bar_hidden(rt, rt.state.bar_hidden);
+}
+
+fn maybe_schedule_bar_hide(rt: &mut AppRuntime) {
+    if !rt.state.bar_pinned
+        && !rt.state.bar_hidden
+        && !rt.state.cursor_in_bar
+        && !rt.state.cursor_in_popover
+        && rt.state.open_popover.is_none()
+        && rt.state.bar_hide_deadline.is_none()
+    {
+        rt.state.bar_hide_deadline = Some(Instant::now() + Duration::from_millis(320));
+    }
+}
+
+fn toggle_bar_pinned(rt: &mut AppRuntime) {
+    rt.state.bar_pinned = !rt.state.bar_pinned;
+    rt.state.settings.behavior.auto_hide = !rt.state.bar_pinned;
+    rt.state.save_settings();
+    if rt.state.settings_open {
+        rt.dirty_settings = true;
+    }
+    rt.state.bar_hide_deadline = None;
+    if rt.state.bar_pinned {
+        rt.state.tabs_pinned_open = true;
+        rt.state.tabs_hover_open = false;
+        set_bar_hidden(rt, false);
+    } else {
+        rt.state.tabs_pinned_open = false;
+        rt.state.tabs_hover_open = false;
+        set_bar_hidden(rt, false);
+        maybe_schedule_bar_hide(rt);
+    }
+}
+
+fn sync_settings_window(rt: &mut AppRuntime) {
+    if !rt.state.settings_open {
+        unsafe {
+            let _ = ShowWindow(rt.settings_hwnd, SW_HIDE);
+        }
+        rt.dirty_settings = false;
+        return;
+    }
+    let w_px = (SETTINGS_W_DIP * rt.dpi_scale).round() as i32;
+    let h_px = (SETTINGS_H_DIP * rt.dpi_scale).round() as i32;
+    rt.settings_canvas.ensure_size(w_px, h_px);
+    if rt.settings_canvas.begin_frame() {
+        render_settings_window(
+            &rt.settings_canvas,
+            &mut rt.state,
+            SETTINGS_W_DIP,
+            SETTINGS_H_DIP,
+        );
+        rt.settings_canvas.end_frame_and_present(rt.settings_hwnd);
+    }
+    unsafe {
+        let _ = SetWindowPos(
+            rt.settings_hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            w_px,
+            h_px,
+            SWP_NOMOVE | SWP_SHOWWINDOW,
+        );
+        let _ = ShowWindow(rt.settings_hwnd, SW_SHOW);
+    }
+    rt.dirty_settings = false;
+}
+
+fn sync_popover_window(rt: &mut AppRuntime) {
+    let Some(kind) = rt.state.open_popover else {
+        unsafe {
+            let _ = ShowWindow(rt.pop_hwnd, SW_HIDE);
+        }
+        rt.dirty_pop = false;
+        return;
+    };
+
+    let (w_dip, h_dip) = popover_dimensions(kind, &rt.state);
+    let w_px = (w_dip * rt.dpi_scale).round() as i32;
+    let h_px = (h_dip * rt.dpi_scale).round() as i32;
+
+    let zone = match kind {
+        PopoverKind::Music => HoverZone::MusicPill,
+        PopoverKind::DateTime => HoverZone::DateTimePill,
+        PopoverKind::Brightness => HoverZone::BrightnessPill,
+        PopoverKind::Volume => HoverZone::VolumePill,
+        PopoverKind::Wifi => HoverZone::WifiPill,
+        PopoverKind::Battery => HoverZone::BatteryPill,
+        PopoverKind::SystemStats => HoverZone::SystemStatsPill,
+        PopoverKind::RecycleBin => HoverZone::RecycleBinBtn,
+        PopoverKind::AddTab => HoverZone::AddTabBtn,
+        PopoverKind::AppPreview(id) => HoverZone::AppTab(id),
+    };
+
+    let anchor_cx_dip = rt
+        .state
+        .bar_hitboxes
+        .iter()
+        .find(|(_, z)| *z == zone)
+        .map(|(r, _)| r.x + r.w * 0.5)
+        .unwrap_or((rt.screen_w_px as f32 / rt.dpi_scale) * 0.5);
+
+    let screen_w_dip = rt.screen_w_px as f32 / rt.dpi_scale;
+    let pop_x_dip = (anchor_cx_dip - w_dip * 0.5).clamp(12.0, (screen_w_dip - w_dip - 12.0).max(12.0));
+    let pop_x_px = (pop_x_dip * rt.dpi_scale).round() as i32;
+    let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+    let gap_px = (6.0 * rt.dpi_scale).round() as i32;
+    let pop_y_px = match rt.state.settings.position {
+        BarPosition::Top => (rt.bar_y_px + bar_h_px + gap_px).min((rt.screen_h_px - h_px - 8).max(8)),
+        BarPosition::Bottom => (rt.bar_y_px - h_px - gap_px).max(8),
+    };
+
+    unsafe {
+        let _ = SetWindowPos(
+            rt.pop_hwnd,
+            HWND_TOPMOST,
+            pop_x_px,
+            pop_y_px,
+            w_px,
+            h_px,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    rt.pop_canvas.ensure_size(w_px, h_px);
+    if rt.pop_canvas.begin_frame() {
+        render_popover(&rt.pop_canvas, &mut rt.state, kind, w_dip, h_dip);
+        rt.pop_canvas.end_frame_and_present(rt.pop_hwnd);
+    }
+    rt.dirty_pop = false;
+}
+
+fn open_popover(rt: &mut AppRuntime, kind: PopoverKind, pin: bool) {
+    let changed = rt.state.open_popover != Some(kind);
+    rt.state.open_popover = Some(kind);
+    if pin {
+        rt.state.pinned_popover = Some(kind);
+    }
+    rt.state.popover_leave_deadline = None;
+    if changed {
+        if matches!(kind, PopoverKind::Volume | PopoverKind::Music) {
+            rt.state.audio = audio::read_audio();
+        }
+        if kind == PopoverKind::Wifi {
+            rt.state.wifi_expanded_ssid = None;
+            rt.state.wifi_error = None;
+            rt.state.wifi_pw_focused = false;
+            rt.state.wifi_scroll_y = 0.0;
+            set_popover_focusable(rt.pop_hwnd, false);
+            start_wifi_scan(rt);
+        }
+    }
+    if changed || pin {
+        rt.dirty_pop = true;
+    }
+}
+
+fn set_popover_focusable(hwnd: HWND, focusable: bool) {
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let next = if focusable {
+            ex & !(WS_EX_NOACTIVATE.0 as i32)
+        } else {
+            ex | (WS_EX_NOACTIVATE.0 as i32)
+        };
+        if next != ex {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, next);
+        }
+        if focusable {
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(hwnd);
+        }
+    }
+}
+
+fn start_wifi_scan(rt: &mut AppRuntime) {
+    if rt.state.wifi_scanning {
+        return;
+    }
+    rt.state.wifi_scanning = true;
+    let tx = rt.wifi_tx.clone();
+    std::thread::spawn(move || {
+        system::trigger_wifi_scan();
+        std::thread::sleep(Duration::from_millis(550));
+        let _ = tx.send(WifiTaskResult::ScanPartial(system::read_wifi()));
+        std::thread::sleep(Duration::from_millis(1200));
+        let _ = tx.send(WifiTaskResult::ScanPartial(system::read_wifi()));
+        std::thread::sleep(Duration::from_millis(1400));
+        let _ = tx.send(WifiTaskResult::Scanned(system::read_wifi()));
+    });
+}
+
+fn close_popover(rt: &mut AppRuntime) {
+    rt.state.open_popover = None;
+    rt.state.pinned_popover = None;
+    rt.state.popover_leave_deadline = None;
+    rt.state.dragging_brightness = false;
+    rt.state.dragging_volume = false;
+    rt.state.dragging_app_volume = None;
+    rt.state.dragging_seek = false;
+    rt.state.wifi_expanded_ssid = None;
+    rt.state.wifi_pw_focused = false;
+    rt.state.wifi_error = None;
+    rt.state.wifi_password.clear();
+    set_popover_focusable(rt.pop_hwnd, false);
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    sync_popover_window(rt);
+    maybe_schedule_bar_hide(rt);
+}
+
+fn hit_zone_at(state: &AppState, x_dip: f32, y_dip: f32) -> HoverZone {
+    for (rect, zone) in &state.bar_hitboxes {
+        if rect.contains(x_dip, y_dip) {
+            return *zone;
+        }
+    }
+    if state.tabs_group_rect.contains(x_dip, y_dip) {
+        return HoverZone::LauncherGroup;
+    }
+    HoverZone::None
+}
+
+fn point_in_hwnd(hwnd: HWND, pt: POINT) -> bool {
+    let mut rc = RECT::default();
+    unsafe {
+        if GetWindowRect(hwnd, &mut rc).is_ok() {
+            return pt.x >= rc.left && pt.x <= rc.right && pt.y >= rc.top && pt.y <= rc.bottom;
+        }
+    }
+    false
+}
+
+fn cursor_in_bar_band(rt: &AppRuntime) -> bool {
+    let mut pt = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+    }
+    point_in_hwnd(rt.bar_hwnd, pt)
+}
+
+fn extract_xy(lparam: LPARAM) -> (i16, i16) {
+    let x = (lparam.0 & 0xFFFF) as i16;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16;
+    (x, y)
+}
+
+unsafe extern "system" fn bar_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_PAINT => {
+            let _ = ValidateRect(hwnd, None);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+
+            let (x_px, y_px) = extract_xy(lparam);
+            with_runtime(|rt| {
+                rt.state.cursor_in_bar = true;
+                rt.state.bar_hide_deadline = None;
+                if rt.state.bar_hidden {
+                    set_bar_hidden(rt, false);
+                }
+                let x_dip = x_px as f32 / rt.dpi_scale;
+                let y_dip = y_px as f32 / rt.dpi_scale;
+
+                let zone = hit_zone_at(&rt.state, x_dip, y_dip);
+                if zone != HoverZone::RecycleBinBtn {
+                    rt.state.suppress_bin_hover = false;
+                }
+                if rt.state.hover_zone != zone {
+                    rt.state.hover_zone = zone;
+                    rt.dirty_bar = true;
+                }
+
+                if rt.state.pinned_popover.is_none() {
+                    let allow_info_hover = rt.state.settings.behavior.hover_music;
+                    let allow_ctrl_hover = !rt.state.settings.behavior.click_controls;
+                    let hover_pop = match zone {
+                        HoverZone::AppTab(id) => {
+                            let is_open = rt
+                                .state
+                                .open_tabs
+                                .iter()
+                                .find(|t| t.id == id)
+                                .map(|t| t.is_open)
+                                .unwrap_or(false);
+                            if is_open {
+                                Some(PopoverKind::AppPreview(id))
+                            } else {
+                                None
+                            }
+                        }
+                        HoverZone::MusicPill if allow_info_hover => Some(PopoverKind::Music),
+                        HoverZone::RecycleBinBtn
+                            if allow_info_hover && !rt.state.suppress_bin_hover =>
+                        {
+                            Some(PopoverKind::RecycleBin)
+                        }
+                        HoverZone::BrightnessPill if allow_ctrl_hover => {
+                            Some(PopoverKind::Brightness)
+                        }
+                        HoverZone::VolumePill if allow_ctrl_hover => Some(PopoverKind::Volume),
+                        HoverZone::SystemStatsPill if allow_ctrl_hover => {
+                            Some(PopoverKind::SystemStats)
+                        }
+                        _ => None,
+                    };
+                    if let Some(kind) = hover_pop {
+                        open_popover(rt, kind, false);
+                    } else if rt.state.open_popover.is_some()
+                        && !rt.state.cursor_in_popover
+                        && rt.state.popover_leave_deadline.is_none()
+                    {
+                        rt.state.popover_leave_deadline =
+                            Some(Instant::now() + Duration::from_millis(220));
+                    }
+                }
+
+                if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                    redraw_bar(rt);
+                }
+                if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                    sync_popover_window(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_runtime(|rt| {
+                rt.state.suppress_tabs_hover = false;
+                rt.state.suppress_bin_hover = false;
+                if rt.state.hover_zone != HoverZone::None {
+                    rt.state.hover_zone = HoverZone::None;
+                    rt.dirty_bar = true;
+                }
+                if !rt.state.tabs_pinned_open && rt.state.tabs_hover_open {
+                    rt.state.tabs_leave_deadline =
+                        Some(Instant::now() + Duration::from_millis(240));
+                }
+                if rt.state.open_popover.is_some()
+                    && rt.state.pinned_popover.is_none()
+                    && !rt.state.cursor_in_popover
+                {
+                    rt.state.popover_leave_deadline =
+                        Some(Instant::now() + Duration::from_millis(220));
+                }
+                // Keep Auto-Hide bar open if pointer is still inside the bar band (including transparent gaps)
+                if !rt.state.bar_hidden && cursor_in_bar_band(rt) {
+                    rt.state.cursor_in_bar = true;
+                    rt.state.bar_hide_deadline = None;
+                } else {
+                    rt.state.cursor_in_bar = false;
+                    maybe_schedule_bar_hide(rt);
+                }
+                if rt.dirty_bar {
+                    redraw_bar(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x_px, y_px) = extract_xy(lparam);
+            with_runtime(|rt| {
+                let x_dip = x_px as f32 / rt.dpi_scale;
+                let y_dip = y_px as f32 / rt.dpi_scale;
+
+                let zone = hit_zone_at(&rt.state, x_dip, y_dip);
+                match zone {
+                    HoverZone::StartBtn => {
+                        close_popover(rt);
+                        system::open_start_menu();
+                    }
+                    HoverZone::AppTab(id) => {
+                        rt.state.active_tab_id = id;
+                        if let Some(tab) = rt.state.open_tabs.iter().find(|t| t.id == id).cloned() {
+                            system::focus_or_launch_app(&tab);
+                        }
+                        close_popover(rt);
+                        rt.dirty_bar = true;
+                    }
+                    HoverZone::AddTabBtn => {
+                        if rt.state.open_popover == Some(PopoverKind::AddTab) {
+                            close_popover(rt);
+                        } else {
+                            open_popover(rt, PopoverKind::AddTab, true);
+                        }
+                    }
+                    HoverZone::DateTimePill => {
+                        if rt.state.open_popover == Some(PopoverKind::DateTime) {
+                            close_popover(rt);
+                        } else {
+                            open_popover(rt, PopoverKind::DateTime, true);
+                        }
+                    }
+                    HoverZone::MusicPill => toggle_pin(rt, PopoverKind::Music),
+                    HoverZone::BrightnessPill => toggle_pin(rt, PopoverKind::Brightness),
+                    HoverZone::VolumePill => toggle_pin(rt, PopoverKind::Volume),
+                    HoverZone::WifiPill => toggle_pin(rt, PopoverKind::Wifi),
+                    HoverZone::SystemStatsPill => toggle_pin(rt, PopoverKind::SystemStats),
+                    HoverZone::RecycleBinBtn => {
+                        rt.state.suppress_bin_hover = true;
+                        close_popover(rt);
+                        system::open_recycle_bin();
+                    }
+                    HoverZone::SettingsBtn => {
+                        rt.state.settings_open = !rt.state.settings_open;
+                        close_popover(rt);
+                        rt.dirty_bar = true;
+                        rt.dirty_settings = true;
+                    }
+                    HoverZone::PinToggle => toggle_bar_pinned(rt),
+                    _ => {}
+                }
+
+                if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                    redraw_bar(rt);
+                }
+                if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                    sync_popover_window(rt);
+                }
+                if rt.dirty_settings {
+                    sync_settings_window(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x_px, y_px) = extract_xy(lparam);
+            let mut should_quit = false;
+            with_runtime(|rt| {
+                let x_dip = x_px as f32 / rt.dpi_scale;
+                let y_dip = y_px as f32 / rt.dpi_scale;
+                if let HoverZone::AppTab(id) = hit_zone_at(&rt.state, x_dip, y_dip) {
+                    rt.state.toggle_pin_tab(id);
+                    rt.dirty_bar = true;
+                    if rt.state.open_popover == Some(PopoverKind::AddTab) {
+                        rt.dirty_pop = true;
+                    }
+                    redraw_bar(rt);
+                    if rt.dirty_pop {
+                        sync_popover_window(rt);
+                    }
+                } else {
+                    // Only quit on Shift + Right-Click (prevents accidental quits near icons; Ctrl+Alt+Q also quits)
+                    let shift = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                    if shift {
+                        should_quit = true;
+                    }
+                }
+            });
+            if should_quit {
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        WM_MBUTTONUP => {
+            // Middle-click an open app icon to close it without leaving your current app
+            let (x_px, y_px) = extract_xy(lparam);
+            with_runtime(|rt| {
+                let x_dip = x_px as f32 / rt.dpi_scale;
+                let y_dip = y_px as f32 / rt.dpi_scale;
+                if let HoverZone::AppTab(id) = hit_zone_at(&rt.state, x_dip, y_dip) {
+                    if let Some(tab) = rt.state.open_tabs.iter().find(|t| t.id == id).cloned() {
+                        system::close_app_window(&tab);
+                        close_popover(rt);
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            with_runtime(|rt| {
+                let up = delta > 0;
+                match rt.state.hover_zone {
+                    HoverZone::VolumePill => {
+                        let next = if up {
+                            (rt.state.audio.volume_pct + 5).min(100)
+                        } else {
+                            rt.state.audio.volume_pct.saturating_sub(5)
+                        };
+                        rt.state.audio.volume_pct = next;
+                        if next > 0 {
+                            rt.state.audio.muted = false;
+                        }
+                        audio::set_volume_pct(next);
+                        rt.dirty_bar = true;
+                        if rt.state.open_popover == Some(PopoverKind::Volume) {
+                            rt.dirty_pop = true;
+                        }
+                    }
+                    HoverZone::BrightnessPill => {
+                        let next = if up {
+                            (rt.state.brightness.level_pct + 5).min(100)
+                        } else {
+                            rt.state.brightness.level_pct.saturating_sub(5).max(10)
+                        };
+                        rt.state.brightness.level_pct = next;
+                        brightness::set_brightness(next);
+                        rt.dirty_bar = true;
+                        if rt.state.open_popover == Some(PopoverKind::Brightness) {
+                            rt.dirty_pop = true;
+                        }
+                    }
+                    HoverZone::AppTab(_) | HoverZone::LauncherGroup => {
+                        if let Some(pos) = rt
+                            .state
+                            .open_tabs
+                            .iter()
+                            .position(|t| t.id == rt.state.active_tab_id)
+                        {
+                            let len = rt.state.open_tabs.len();
+                            let next_idx = if up {
+                                (pos + len - 1) % len
+                            } else {
+                                (pos + 1) % len
+                            };
+                            let tab = rt.state.open_tabs[next_idx].clone();
+                            rt.state.active_tab_id = tab.id;
+                            system::focus_or_launch_app(&tab);
+                            rt.dirty_bar = true;
+                        }
+                    }
+                    _ => {}
+                }
+                if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                    redraw_bar(rt);
+                }
+                if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                    sync_popover_window(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            with_runtime(|rt| {
+                // Ctrl+Alt+Q safe exit hotkey | Ctrl+Alt+P Pin/Auto-Hide toggle
+                let ctrl = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+                let q = (GetAsyncKeyState(b'Q' as i32) as u16 & 0x8000) != 0;
+                if ctrl && alt && q {
+                    PostQuitMessage(0);
+                    return;
+                }
+                let p_hotkey = ctrl && alt && ((GetAsyncKeyState(b'P' as i32) as u16 & 0x8000) != 0);
+                if p_hotkey && !rt.was_pin_hotkey_down {
+                    toggle_bar_pinned(rt);
+                }
+                rt.was_pin_hotkey_down = p_hotkey;
+
+                // Close pinned popover on outside click
+                let ldown = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                if ldown && !rt.was_lbutton_down && rt.state.pinned_popover.is_some() {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    if !point_in_hwnd(rt.bar_hwnd, pt) && !point_in_hwnd(rt.pop_hwnd, pt) {
+                        close_popover(rt);
+                    }
+                }
+                rt.was_lbutton_down = ldown;
+
+                let now = Instant::now();
+
+                // Hover-grace timer for shrunk 4-dot tabs strip
+                if let Some(deadline) = rt.state.tabs_leave_deadline {
+                    if now >= deadline {
+                        if rt.state.cursor_in_popover
+                            && matches!(rt.state.open_popover, Some(PopoverKind::AppPreview(_)))
+                        {
+                            rt.state.tabs_leave_deadline = None;
+                        } else {
+                            rt.state.tabs_leave_deadline = None;
+                            if !rt.state.tabs_pinned_open {
+                                rt.state.tabs_hover_open = false;
+                                rt.dirty_bar = true;
+                            }
+                        }
+                    }
+                }
+
+                // Hover-grace timer for pill popovers (keeps bridge open across 6px gap)
+                if let Some(deadline) = rt.state.popover_leave_deadline {
+                    if now >= deadline {
+                        rt.state.popover_leave_deadline = None;
+                        if rt.state.pinned_popover.is_none() && !rt.state.cursor_in_popover {
+                            close_popover(rt);
+                        }
+                    }
+                }
+
+                // Non-blocking SMTC media updates
+                while let Ok(mut info) = rt.media_bridge.rx.try_recv() {
+                    if rt.state.dragging_seek {
+                        info.position_secs = rt.state.media.position_secs;
+                    }
+                    let changed = rt.state.media.state != info.state
+                        || rt.state.media.title != info.title
+                        || rt.state.media.source != info.source
+                        || rt.state.media.position_secs != info.position_secs;
+                    rt.state.media = info;
+                    if changed {
+                        rt.dirty_bar = true;
+                        if rt.state.open_popover == Some(PopoverKind::Music) {
+                            rt.dirty_pop = true;
+                        }
+                    }
+                }
+
+                // Non-blocking background Wi-Fi operation updates
+                while let Ok(res) = rt.wifi_rx.try_recv() {
+                    match res {
+                        WifiTaskResult::ScanPartial(info) => {
+                            rt.state.wifi = info;
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::Wifi) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                        WifiTaskResult::Scanned(info) => {
+                            rt.state.wifi = info;
+                            rt.state.wifi_scanning = false;
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::Wifi) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                        WifiTaskResult::PowerToggled(result) => {
+                            rt.state.wifi_scanning = false;
+                            match result {
+                                Ok(info) => {
+                                    rt.state.wifi = info;
+                                    rt.state.wifi_error = None;
+                                }
+                                Err(err) => {
+                                    rt.state.wifi_error = Some(err);
+                                }
+                            }
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::Wifi) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                        WifiTaskResult::Connected(_ssid, result) => {
+                            rt.state.wifi_connecting_ssid = None;
+                            match result {
+                                Ok(info) => {
+                                    rt.state.wifi = info;
+                                    rt.state.wifi_expanded_ssid = None;
+                                    rt.state.wifi_password.clear();
+                                    rt.state.wifi_pw_focused = false;
+                                    rt.state.wifi_error = None;
+                                    set_popover_focusable(rt.pop_hwnd, false);
+                                }
+                                Err(err) => {
+                                    rt.state.wifi_error = Some(err);
+                                    rt.state.wifi = system::read_wifi();
+                                }
+                            }
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::Wifi) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                        WifiTaskResult::Disconnected(info) | WifiTaskResult::Forgot(info) => {
+                            rt.state.wifi = info;
+                            rt.state.wifi_expanded_ssid = None;
+                            rt.state.wifi_connecting_ssid = None;
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::Wifi) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                    }
+                }
+
+                // Auto-hide timer & cursor-band guard when unpinned
+                if !rt.state.bar_pinned && !rt.state.bar_hidden && !rt.state.fullscreen_suppressed {
+                    if cursor_in_bar_band(rt) {
+                        rt.state.cursor_in_bar = true;
+                        rt.state.bar_hide_deadline = None;
+                    } else {
+                        rt.state.cursor_in_bar = false;
+                        maybe_schedule_bar_hide(rt);
+                    }
+                }
+                if let Some(deadline) = rt.state.bar_hide_deadline {
+                    if now >= deadline {
+                        rt.state.bar_hide_deadline = None;
+                        if !rt.state.bar_pinned
+                            && !rt.state.cursor_in_bar
+                            && !rt.state.cursor_in_popover
+                            && rt.state.open_popover.is_none()
+                            && !cursor_in_bar_band(rt)
+                        {
+                            set_bar_hidden(rt, true);
+                        }
+                    }
+                }
+
+                // Animate equalizer only when Playing and visible
+                if rt.state.media.state == MediaPlaybackState::Playing
+                    && !rt.state.bar_hidden
+                    && !rt.state.fullscreen_suppressed
+                {
+                    rt.state.eq_phase += 0.35;
+                    rt.dirty_bar = true;
+                }
+
+                // Refresh clock, open windows, fullscreen suppression, audio, battery, wifi
+                rt.tick_counter = rt.tick_counter.wrapping_add(1);
+                if rt.tick_counter % 8 == 0 {
+                    let fs = if rt.state.settings.behavior.fullscreen_hide {
+                        system::is_foreground_fullscreen(
+                            rt.bar_hwnd,
+                            rt.pop_hwnd,
+                            rt.settings_hwnd,
+                        )
+                    } else {
+                        false
+                    };
+                    apply_fullscreen_suppression(rt, fs);
+
+                    if !rt.state.bar_hidden && !rt.state.fullscreen_suppressed {
+                        if rt.state.sync_open_windows(&system::scan_open_windows()) {
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::AddTab) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                    }
+                }
+                if rt.tick_counter % 20 == 0 {
+                    let new_stats = rt.sys_sampler.sample();
+                    if new_stats.cpu_pct != rt.state.sys_stats.cpu_pct
+                        || new_stats.ram_pct != rt.state.sys_stats.ram_pct
+                        || new_stats.net_down_bps != rt.state.sys_stats.net_down_bps
+                        || new_stats.net_up_bps != rt.state.sys_stats.net_up_bps
+                    {
+                        rt.state.sys_stats = new_stats;
+                        rt.dirty_bar = true;
+                        if rt.state.open_popover == Some(PopoverKind::SystemStats) {
+                            rt.dirty_pop = true;
+                        }
+                    }
+                }
+                if rt.tick_counter % 20 == 0
+                    && matches!(rt.state.open_popover, Some(PopoverKind::Volume | PopoverKind::Music))
+                    && !rt.state.dragging_volume
+                    && rt.state.dragging_app_volume.is_none()
+                {
+                    let new_audio = audio::read_audio();
+                    if new_audio.volume_pct != rt.state.audio.volume_pct
+                        || new_audio.muted != rt.state.audio.muted
+                        || new_audio.sessions != rt.state.audio.sessions
+                    {
+                        rt.state.audio = new_audio;
+                        rt.dirty_bar = true;
+                        rt.dirty_pop = true;
+                    }
+                }
+                if rt.tick_counter % 40 == 0 {
+                    let (t, d, y, m, day) = system::read_local_datetime();
+                    if rt.state.time_str != t || rt.state.date_str != d {
+                        rt.state.time_str = t;
+                        rt.state.date_str = d;
+                        rt.state.today_year = y;
+                        rt.state.today_month = m;
+                        rt.state.today_day = day;
+                        rt.dirty_bar = true;
+                    }
+                    if !rt.state.dragging_volume && rt.state.dragging_app_volume.is_none() {
+                        let new_audio = audio::read_audio();
+                        if new_audio.volume_pct != rt.state.audio.volume_pct
+                            || new_audio.muted != rt.state.audio.muted
+                            || new_audio.sessions != rt.state.audio.sessions
+                        {
+                            rt.state.audio = new_audio;
+                            rt.dirty_bar = true;
+                            if matches!(
+                                rt.state.open_popover,
+                                Some(PopoverKind::Volume | PopoverKind::Music)
+                            ) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                    }
+                    let new_bat = system::read_battery(rt.state.battery.power_mode);
+                    if new_bat.percent != rt.state.battery.percent
+                        || new_bat.charging != rt.state.battery.charging
+                    {
+                        rt.state.battery = new_bat;
+                        rt.dirty_bar = true;
+                        if rt.state.open_popover == Some(PopoverKind::Battery) {
+                            rt.dirty_pop = true;
+                        }
+                    }
+                    let new_rb = system::read_recycle_bin();
+                    if new_rb.items != rt.state.recycle_bin.items
+                        || new_rb.size_bytes != rt.state.recycle_bin.size_bytes
+                    {
+                        rt.state.recycle_bin = new_rb;
+                        rt.dirty_bar = true;
+                        if rt.state.open_popover == Some(PopoverKind::RecycleBin) {
+                            rt.dirty_pop = true;
+                        }
+                    }
+                    // Refresh Wi-Fi every 6s (avoid resetting active scan/connect UI)
+                    if rt.tick_counter % 120 == 0
+                        && !rt.state.wifi_scanning
+                        && rt.state.wifi_connecting_ssid.is_none()
+                    {
+                        let new_wifi = system::read_wifi();
+                        if new_wifi.ssid != rt.state.wifi.ssid
+                            || new_wifi.signal_pct != rt.state.wifi.signal_pct
+                            || new_wifi.enabled != rt.state.wifi.enabled
+                            || new_wifi.networks.len() != rt.state.wifi.networks.len()
+                        {
+                            rt.state.wifi = new_wifi;
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::Wifi) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                    }
+                }
+
+                if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                    redraw_bar(rt);
+                }
+                if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                    sync_popover_window(rt);
+                }
+                if rt.dirty_settings {
+                    sync_settings_window(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APPBAR_CALLBACK => {
+            let notify = wparam.0 as u32;
+            if notify == ABN_FULLSCREENAPP {
+                let entering_fs = lparam.0 != 0;
+                with_runtime(|rt| {
+                    let fs = entering_fs && rt.state.settings.behavior.fullscreen_hide;
+                    apply_fullscreen_suppression(rt, fs);
+                    if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                        redraw_bar(rt);
+                    }
+                });
+            } else if notify == ABN_POSCHANGED {
+                with_runtime(|rt| {
+                    let w_px = GetSystemMetrics(SM_CXSCREEN);
+                    let h_px = GetSystemMetrics(SM_CYSCREEN);
+                    rt.screen_w_px = w_px;
+                    rt.screen_h_px = h_px;
+                    if rt.state.fullscreen_suppressed {
+                        return;
+                    }
+                    if rt.appbar_registered && !rt.state.bar_hidden {
+                        let reserved_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+                        let top = set_appbar_pos(
+                            hwnd,
+                            rt.state.settings.position,
+                            w_px,
+                            h_px,
+                            reserved_h_px,
+                        );
+                        rt.bar_y_px = visible_bar_y_px(rt, Some(top));
+                        let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+                        rt.bar_canvas.ensure_size(w_px, bar_h_px);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            rt.bar_y_px,
+                            w_px,
+                            bar_h_px,
+                            SWP_NOACTIVATE,
+                        );
+                        redraw_bar(rt);
+                    } else if rt.state.bar_hidden {
+                        set_bar_hidden(rt, true);
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            remove_appbar(hwnd);
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn apply_fullscreen_suppression(rt: &mut AppRuntime, fs: bool) {
+    if fs == rt.state.fullscreen_suppressed {
+        return;
+    }
+    rt.state.fullscreen_suppressed = fs;
+    unsafe {
+        if fs {
+            close_popover(rt);
+            ensure_appbar_removed(rt);
+            let _ = SetWindowPos(
+                rt.bar_hwnd,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(rt.bar_hwnd, SW_HIDE);
+        } else {
+            let _ = ShowWindow(rt.bar_hwnd, SW_SHOWNOACTIVATE);
+            set_bar_hidden(rt, rt.state.bar_hidden);
+        }
+    }
+}
+
+fn toggle_pin(rt: &mut AppRuntime, kind: PopoverKind) {
+    if rt.state.pinned_popover == Some(kind) {
+        close_popover(rt);
+    } else {
+        open_popover(rt, kind, true);
+    }
+}
+
+unsafe extern "system" fn pop_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => {
+            let mut allow_act = false;
+            with_runtime(|rt| {
+                allow_act = rt.state.open_popover == Some(PopoverKind::Wifi)
+                    && rt.state.wifi_pw_focused;
+            });
+            LRESULT(if allow_act { MA_ACTIVATE } else { MA_NOACTIVATE } as isize)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            let ctrl = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            if ctrl && vk == b'V' as u32 {
+                with_runtime(|rt| {
+                    if rt.state.open_popover == Some(PopoverKind::Wifi)
+                        && rt.state.wifi_pw_focused
+                    {
+                        if let Some(clip) = read_clipboard_text(hwnd) {
+                            for ch in clip.chars() {
+                                if !ch.is_control()
+                                    && rt.state.wifi_password.chars().count() < 63
+                                {
+                                    rt.state.wifi_password.push(ch);
+                                }
+                            }
+                            rt.state.wifi_error = None;
+                            rt.dirty_pop = true;
+                            sync_popover_window(rt);
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            let ch_code = wparam.0 as u32;
+            with_runtime(|rt| {
+                if rt.state.open_popover == Some(PopoverKind::Wifi) && rt.state.wifi_pw_focused {
+                    if ch_code == 0x0D {
+                        submit_wifi_password(rt);
+                    } else if ch_code == 0x1B {
+                        rt.state.wifi_expanded_ssid = None;
+                        rt.state.wifi_pw_focused = false;
+                        rt.state.wifi_error = None;
+                        rt.state.wifi_password.clear();
+                        set_popover_focusable(rt.pop_hwnd, false);
+                        rt.dirty_pop = true;
+                    } else if ch_code == 0x08 {
+                        rt.state.wifi_password.pop();
+                        rt.state.wifi_error = None;
+                        rt.dirty_pop = true;
+                    } else if let Some(ch) = char::from_u32(ch_code) {
+                        if !ch.is_control() && rt.state.wifi_password.chars().count() < 63 {
+                            rt.state.wifi_password.push(ch);
+                            rt.state.wifi_error = None;
+                            rt.dirty_pop = true;
+                        }
+                    }
+                    if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                        redraw_bar(rt);
+                    }
+                    if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                        sync_popover_window(rt);
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as f32;
+            with_runtime(|rt| {
+                if rt.state.open_popover == Some(PopoverKind::Wifi) {
+                    rt.state.wifi_scroll_y = (rt.state.wifi_scroll_y - (delta / 120.0) * 38.0).max(0.0);
+                    rt.dirty_pop = true;
+                    sync_popover_window(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let _ = ValidateRect(hwnd, None);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+
+            let (x_px, _) = extract_xy(lparam);
+            with_runtime(|rt| {
+                rt.state.cursor_in_popover = true;
+                rt.state.popover_leave_deadline = None;
+                rt.state.bar_hide_deadline = None;
+
+                let x_dip = x_px as f32 / rt.dpi_scale;
+                if rt.state.dragging_brightness {
+                    apply_slider_x(rt, PopoverAction::BrightnessSlider, x_dip);
+                } else if rt.state.dragging_volume {
+                    apply_slider_x(rt, PopoverAction::VolumeSlider, x_dip);
+                } else if let Some(idx) = rt.state.dragging_app_volume {
+                    apply_slider_x(rt, PopoverAction::AppVolumeSlider(idx), x_dip);
+                } else if rt.state.dragging_seek {
+                    apply_slider_x(rt, PopoverAction::MediaSeekBar, x_dip);
+                }
+
+                if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                    redraw_bar(rt);
+                }
+                if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                    sync_popover_window(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_runtime(|rt| {
+                rt.state.cursor_in_popover = false;
+                let lbtn_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                if !lbtn_down {
+                    rt.state.dragging_brightness = false;
+                    rt.state.dragging_volume = false;
+                    rt.state.dragging_app_volume = None;
+                    rt.state.dragging_seek = false;
+                }
+                let dragging = rt.state.dragging_brightness
+                    || rt.state.dragging_volume
+                    || rt.state.dragging_app_volume.is_some()
+                    || rt.state.dragging_seek;
+                if !dragging
+                    && rt.state.open_popover.is_some()
+                    && rt.state.pinned_popover.is_none()
+                    && !rt.state.cursor_in_bar
+                {
+                    rt.state.popover_leave_deadline =
+                        Some(Instant::now() + Duration::from_millis(220));
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x_px, y_px) = extract_xy(lparam);
+            with_runtime(|rt| {
+                let x_dip = x_px as f32 / rt.dpi_scale;
+                let y_dip = y_px as f32 / rt.dpi_scale;
+                let clicked = rt
+                    .state
+                    .popover_actions
+                    .iter()
+                    .find(|a| a.rect.contains(x_dip, y_dip))
+                    .map(|a| a.action);
+
+                if let Some(action) = clicked {
+                    handle_popover_action(rt, action, x_dip);
+                }
+                if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                    redraw_bar(rt);
+                }
+                if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                    sync_popover_window(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            with_runtime(|rt| {
+                let was_seek = rt.state.dragging_seek;
+                let was_dragging = rt.state.dragging_brightness
+                    || rt.state.dragging_volume
+                    || rt.state.dragging_app_volume.is_some()
+                    || was_seek;
+                rt.state.dragging_brightness = false;
+                rt.state.dragging_volume = false;
+                rt.state.dragging_app_volume = None;
+                rt.state.dragging_seek = false;
+                if was_seek && rt.state.media.duration_secs > 0 {
+                    let _ = rt
+                        .media_bridge
+                        .tx
+                        .send(MediaCommand::Seek(rt.state.media.source, rt.state.media.position_secs));
+                }
+                if was_dragging {
+                    let _ = ReleaseCapture();
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    if !point_in_hwnd(rt.pop_hwnd, pt)
+                        && !point_in_hwnd(rt.bar_hwnd, pt)
+                        && rt.state.open_popover.is_some()
+                        && rt.state.pinned_popover.is_none()
+                    {
+                        rt.state.cursor_in_popover = false;
+                        rt.state.popover_leave_deadline =
+                            Some(Instant::now() + Duration::from_millis(220));
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn apply_slider_x(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32) {
+    let Some(rect) = rt
+        .state
+        .popover_actions
+        .iter()
+        .find(|a| a.action == action)
+        .map(|a| a.rect.clone())
+    else {
+        return;
+    };
+    let frac = ((x_dip - rect.x) / rect.w).clamp(0.0, 1.0);
+    match action {
+        PopoverAction::BrightnessSlider => {
+            let val = (10.0 + frac * 90.0).round() as u32;
+            if val != rt.state.brightness.level_pct {
+                rt.state.brightness.level_pct = val;
+                brightness::set_brightness(val);
+                rt.dirty_bar = true;
+                rt.dirty_pop = true;
+            }
+        }
+        PopoverAction::VolumeSlider => {
+            let val = (frac * 100.0).round() as u32;
+            if val != rt.state.audio.volume_pct {
+                rt.state.audio.volume_pct = val;
+                if val > 0 {
+                    rt.state.audio.muted = false;
+                }
+                audio::set_volume_pct(val);
+                rt.dirty_bar = true;
+                rt.dirty_pop = true;
+            }
+        }
+        PopoverAction::AppVolumeSlider(idx) => {
+            let val = (frac * 100.0).round() as u32;
+            if let Some(sess) = rt.state.audio.sessions.get_mut(idx) {
+                if val != sess.volume_pct || (val > 0 && sess.muted) {
+                    sess.volume_pct = val;
+                    if val > 0 {
+                        sess.muted = false;
+                    }
+                    let exe = sess.exe_name.clone();
+                    audio::set_app_volume_pct(&exe, val);
+                    rt.dirty_pop = true;
+                }
+            }
+        }
+        PopoverAction::MediaSeekBar => {
+            if rt.state.media.duration_secs > 0 {
+                let target_secs = (frac * rt.state.media.duration_secs as f32).round() as u64;
+                if target_secs != rt.state.media.position_secs {
+                    rt.state.media.position_secs = target_secs;
+                    rt.dirty_pop = true;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_popover_action(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32) {
+    match action {
+        PopoverAction::SourceSpotify => {
+            let _ = rt
+                .media_bridge
+                .tx
+                .send(MediaCommand::SetPreferredSource(MediaSource::Spotify));
+            rt.state.media.source = MediaSource::Spotify;
+            rt.state.audio = audio::read_audio();
+            rt.dirty_pop = true;
+        }
+        PopoverAction::SourceSystem => {
+            let _ = rt
+                .media_bridge
+                .tx
+                .send(MediaCommand::SetPreferredSource(MediaSource::System));
+            rt.state.media.source = MediaSource::System;
+            rt.state.audio = audio::read_audio();
+            rt.dirty_pop = true;
+        }
+        PopoverAction::MediaPlayPause => {
+            let _ = rt
+                .media_bridge
+                .tx
+                .send(MediaCommand::PlayPause(rt.state.media.source));
+            let _ = rt.media_bridge.tx.send(MediaCommand::RefreshNow);
+        }
+        PopoverAction::MediaNext => {
+            let _ = rt
+                .media_bridge
+                .tx
+                .send(MediaCommand::Next(rt.state.media.source));
+        }
+        PopoverAction::MediaPrev => {
+            let _ = rt
+                .media_bridge
+                .tx
+                .send(MediaCommand::Previous(rt.state.media.source));
+        }
+        PopoverAction::MediaSeekBar => {
+            rt.state.dragging_seek = true;
+            unsafe {
+                let _ = SetCapture(rt.pop_hwnd);
+            }
+            apply_slider_x(rt, PopoverAction::MediaSeekBar, x_dip);
+        }
+        PopoverAction::LaunchSpotify => {
+            system::launch_shell(
+                r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+                "",
+            );
+        }
+        PopoverAction::BrightnessSlider => {
+            rt.state.dragging_brightness = true;
+            unsafe {
+                let _ = SetCapture(rt.pop_hwnd);
+            }
+            apply_slider_x(rt, PopoverAction::BrightnessSlider, x_dip);
+        }
+        PopoverAction::ToggleNightLight => {
+            rt.state.brightness.night_light = !rt.state.brightness.night_light;
+            rt.dirty_pop = true;
+        }
+        PopoverAction::VolumeSlider => {
+            rt.state.dragging_volume = true;
+            unsafe {
+                let _ = SetCapture(rt.pop_hwnd);
+            }
+            apply_slider_x(rt, PopoverAction::VolumeSlider, x_dip);
+        }
+        PopoverAction::ToggleMute => {
+            rt.state.audio.muted = !rt.state.audio.muted;
+            audio::set_mute(rt.state.audio.muted);
+            rt.dirty_bar = true;
+            rt.dirty_pop = true;
+        }
+        PopoverAction::AppVolumeSlider(idx) => {
+            rt.state.dragging_app_volume = Some(idx);
+            unsafe {
+                let _ = SetCapture(rt.pop_hwnd);
+            }
+            apply_slider_x(rt, PopoverAction::AppVolumeSlider(idx), x_dip);
+        }
+        PopoverAction::ToggleAppMute(idx) => {
+            if let Some(sess) = rt.state.audio.sessions.get_mut(idx) {
+                sess.muted = !sess.muted;
+                let muted = sess.muted;
+                let exe = sess.exe_name.clone();
+                audio::set_app_mute(&exe, muted);
+                rt.dirty_pop = true;
+            }
+        }
+        PopoverAction::SetPowerMode(mode) => {
+            rt.state.battery.power_mode = mode;
+            system::set_power_mode(mode);
+            rt.dirty_pop = true;
+        }
+        PopoverAction::ToggleWifiPower => {
+            let target_on = !rt.state.wifi.enabled;
+            rt.state.wifi.enabled = target_on;
+            rt.state.wifi_expanded_ssid = None;
+            rt.state.wifi_pw_focused = false;
+            rt.state.wifi_error = None;
+            rt.state.wifi_scroll_y = 0.0;
+            rt.state.wifi_password.clear();
+            set_popover_focusable(rt.pop_hwnd, false);
+            if !target_on {
+                rt.state.wifi.ssid = "Off".to_string();
+                rt.state.wifi.signal_pct = 0;
+                rt.state.wifi.networks.clear();
+            } else {
+                rt.state.wifi.ssid = "Turning On...".to_string();
+                rt.state.wifi_scanning = true;
+            }
+            rt.dirty_bar = true;
+            rt.dirty_pop = true;
+            let tx = rt.wifi_tx.clone();
+            std::thread::spawn(move || {
+                let res = system::set_wifi_enabled(target_on).map(|_| system::read_wifi());
+                let _ = tx.send(WifiTaskResult::PowerToggled(res));
+            });
+        }
+        PopoverAction::RefreshWifiScan => {
+            if rt.state.wifi.enabled {
+                start_wifi_scan(rt);
+                rt.dirty_pop = true;
+            }
+        }
+        PopoverAction::SelectWifiNetwork(idx) => {
+            if let Some(net) = rt.state.wifi.networks.get(idx).cloned() {
+                if rt.state.wifi_connecting_ssid.is_some() {
+                    return;
+                }
+                rt.state.wifi_error = None;
+                if net.connected {
+                    if rt.state.wifi_expanded_ssid.as_deref() == Some(&net.ssid) {
+                        rt.state.wifi_expanded_ssid = None;
+                    } else {
+                        rt.state.wifi_expanded_ssid = Some(net.ssid);
+                    }
+                    rt.state.wifi_pw_focused = false;
+                    set_popover_focusable(rt.pop_hwnd, false);
+                    rt.dirty_pop = true;
+                } else if net.saved || !net.secured {
+                    rt.state.wifi_expanded_ssid = None;
+                    rt.state.wifi_pw_focused = false;
+                    set_popover_focusable(rt.pop_hwnd, false);
+                    rt.state.wifi_connecting_ssid = Some(net.ssid.clone());
+                    rt.dirty_bar = true;
+                    rt.dirty_pop = true;
+                    let tx = rt.wifi_tx.clone();
+                    let auto_conn = rt.state.wifi_auto_connect;
+                    std::thread::spawn(move || {
+                        let ssid = net.ssid.clone();
+                        let res = system::connect_wifi_network(&net, None, auto_conn)
+                            .map(|_| system::read_wifi());
+                        let _ = tx.send(WifiTaskResult::Connected(ssid, res));
+                    });
+                } else {
+                    if rt.state.wifi_expanded_ssid.as_deref() == Some(&net.ssid) {
+                        rt.state.wifi_expanded_ssid = None;
+                        rt.state.wifi_pw_focused = false;
+                        rt.state.wifi_password.clear();
+                        set_popover_focusable(rt.pop_hwnd, false);
+                    } else {
+                        rt.state.wifi_expanded_ssid = Some(net.ssid);
+                        rt.state.wifi_password.clear();
+                        rt.state.wifi_pw_visible = false;
+                        rt.state.wifi_pw_focused = true;
+                        set_popover_focusable(rt.pop_hwnd, true);
+                    }
+                    rt.dirty_pop = true;
+                }
+            }
+        }
+        PopoverAction::FocusWifiPassword => {
+            rt.state.wifi_pw_focused = true;
+            set_popover_focusable(rt.pop_hwnd, true);
+            rt.dirty_pop = true;
+        }
+        PopoverAction::ToggleWifiPasswordVisible => {
+            rt.state.wifi_pw_visible = !rt.state.wifi_pw_visible;
+            rt.state.wifi_pw_focused = true;
+            set_popover_focusable(rt.pop_hwnd, true);
+            rt.dirty_pop = true;
+        }
+        PopoverAction::ToggleWifiAutoConnect => {
+            rt.state.wifi_auto_connect = !rt.state.wifi_auto_connect;
+            rt.dirty_pop = true;
+        }
+        PopoverAction::SubmitWifiPassword => {
+            submit_wifi_password(rt);
+        }
+        PopoverAction::CancelWifiDrawer => {
+            rt.state.wifi_expanded_ssid = None;
+            rt.state.wifi_pw_focused = false;
+            rt.state.wifi_error = None;
+            rt.state.wifi_password.clear();
+            set_popover_focusable(rt.pop_hwnd, false);
+            rt.dirty_pop = true;
+        }
+        PopoverAction::DisconnectWifi => {
+            rt.state.wifi_expanded_ssid = None;
+            rt.state.wifi_connecting_ssid = None;
+            rt.dirty_bar = true;
+            rt.dirty_pop = true;
+            let tx = rt.wifi_tx.clone();
+            std::thread::spawn(move || {
+                let _ = system::disconnect_wifi();
+                std::thread::sleep(Duration::from_millis(250));
+                let _ = tx.send(WifiTaskResult::Disconnected(system::read_wifi()));
+            });
+        }
+        PopoverAction::ForgetWifi => {
+            let ssid = rt.state.wifi.ssid.clone();
+            let prof = rt
+                .state
+                .wifi
+                .networks
+                .iter()
+                .find(|n| n.ssid == ssid)
+                .map(|n| n.profile_name.clone())
+                .unwrap_or_else(|| ssid.clone());
+            rt.state.wifi_expanded_ssid = None;
+            rt.dirty_bar = true;
+            rt.dirty_pop = true;
+            let tx = rt.wifi_tx.clone();
+            std::thread::spawn(move || {
+                let _ = system::forget_wifi(&prof, &ssid);
+                std::thread::sleep(Duration::from_millis(250));
+                let _ = tx.send(WifiTaskResult::Forgot(system::read_wifi()));
+            });
+        }
+        PopoverAction::OpenRecycleBin => {
+            system::open_recycle_bin();
+            close_popover(rt);
+        }
+        PopoverAction::EmptyRecycleBin => {
+            close_popover(rt);
+            system::empty_recycle_bin();
+            rt.state.recycle_bin = system::read_recycle_bin();
+            rt.dirty_bar = true;
+        }
+        PopoverAction::TogglePinTab(id) => {
+            rt.state.toggle_pin_tab(id);
+            rt.dirty_bar = true;
+            rt.dirty_pop = true;
+        }
+        PopoverAction::FocusOrLaunchApp(id) => {
+            if let Some(tab) = rt.state.open_tabs.iter().find(|t| t.id == id).cloned() {
+                rt.state.active_tab_id = id;
+                system::focus_or_launch_app(&tab);
+            }
+            close_popover(rt);
+            rt.dirty_bar = true;
+        }
+        PopoverAction::CloseApp(id) => {
+            if let Some(tab) = rt.state.open_tabs.iter().find(|t| t.id == id).cloned() {
+                system::close_app_window(&tab);
+            }
+            close_popover(rt);
+            rt.dirty_bar = true;
+        }
+        PopoverAction::CalendarPrevMonth => {
+            if rt.state.cal_month == 1 {
+                rt.state.cal_month = 12;
+                rt.state.cal_year -= 1;
+            } else {
+                rt.state.cal_month -= 1;
+            }
+            rt.dirty_pop = true;
+        }
+        PopoverAction::CalendarNextMonth => {
+            if rt.state.cal_month == 12 {
+                rt.state.cal_month = 1;
+                rt.state.cal_year += 1;
+            } else {
+                rt.state.cal_month += 1;
+            }
+            rt.dirty_pop = true;
+        }
+        PopoverAction::CalendarToday => {
+            rt.state.cal_year = rt.state.today_year;
+            rt.state.cal_month = rt.state.today_month;
+            rt.dirty_pop = true;
+        }
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn settings_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let _ = ValidateRect(hwnd, None);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x_px, _) = extract_xy(lparam);
+            with_runtime(|rt| {
+                let x_dip = x_px as f32 / rt.dpi_scale;
+                if rt.state.dragging_settings_radius {
+                    apply_settings_slider_x(rt, PopoverAction::SettingsRadiusSlider, x_dip);
+                }
+                if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                    redraw_bar(rt);
+                }
+                if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                    sync_popover_window(rt);
+                }
+                if rt.dirty_settings {
+                    sync_settings_window(rt);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x_px, y_px) = extract_xy(lparam);
+            let mut start_window_drag = false;
+            with_runtime(|rt| {
+                let x_dip = x_px as f32 / rt.dpi_scale;
+                let y_dip = y_px as f32 / rt.dpi_scale;
+                let clicked = rt
+                    .state
+                    .settings_actions
+                    .iter()
+                    .find(|a| a.rect.contains(x_dip, y_dip))
+                    .map(|a| a.action);
+                if let Some(action) = clicked {
+                    handle_settings_action(rt, action, x_dip);
+                } else if y_dip < 56.0 {
+                    start_window_drag = true;
+                }
+                if rt.dirty_bar && !rt.state.fullscreen_suppressed {
+                    redraw_bar(rt);
+                }
+                if rt.dirty_pop && !rt.state.fullscreen_suppressed {
+                    sync_popover_window(rt);
+                }
+                if rt.dirty_settings {
+                    sync_settings_window(rt);
+                }
+            });
+            if start_window_drag {
+                let _ = ReleaseCapture();
+                let _ = SendMessageW(hwnd, WM_SYSCOMMAND, WPARAM(0xF012), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            with_runtime(|rt| {
+                let was = rt.state.dragging_settings_radius;
+                rt.state.dragging_settings_radius = false;
+                if was {
+                    let _ = ReleaseCapture();
+                    rt.state.save_settings();
+                }
+            });
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn apply_settings_slider_x(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32) {
+    let Some(rect) = rt
+        .state
+        .settings_actions
+        .iter()
+        .find(|a| a.action == action)
+        .map(|a| a.rect.clone())
+    else {
+        return;
+    };
+    let frac = ((x_dip - rect.x) / rect.w).clamp(0.0, 1.0);
+    match action {
+        PopoverAction::SettingsRadiusSlider => {
+            let val = (4.0 + frac * 12.0).round() as u32;
+            if val != rt.state.settings.radius_px {
+                rt.state.settings.radius_px = val;
+                rt.dirty_settings = true;
+                rt.dirty_bar = true;
+                if rt.state.open_popover.is_some() {
+                    rt.dirty_pop = true;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_settings_action(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32) {
+    match action {
+        PopoverAction::SettingsTabSelect(tab) => {
+            rt.state.settings_tab = tab;
+            rt.dirty_settings = true;
+        }
+        PopoverAction::SettingsPickTheme(id) => {
+            rt.state.settings.theme = id;
+            rt.state.settings.accent_rgb = id.palette_spec().accent_rgb;
+            rt.state.save_settings();
+            rt.dirty_settings = true;
+            rt.dirty_bar = true;
+            if rt.state.open_popover.is_some() {
+                rt.dirty_pop = true;
+            }
+        }
+        PopoverAction::SettingsPickAccent(r, g, b) => {
+            rt.state.settings.accent_rgb = (r, g, b);
+            rt.state.save_settings();
+            rt.dirty_settings = true;
+            rt.dirty_bar = true;
+            if rt.state.open_popover.is_some() {
+                rt.dirty_pop = true;
+            }
+        }
+        PopoverAction::SettingsPickStyle(style) => {
+            rt.state.settings.style = style;
+            rt.state.settings.radius_px = style.default_radius();
+            rt.state.save_settings();
+            rt.dirty_settings = true;
+            rt.dirty_bar = true;
+            if rt.state.open_popover.is_some() {
+                rt.dirty_pop = true;
+            }
+        }
+        PopoverAction::SettingsPickPosition(pos) => {
+            if rt.state.settings.position != pos {
+                rt.state.settings.position = pos;
+                rt.state.save_settings();
+                apply_bar_position_change(rt);
+                rt.dirty_settings = true;
+            }
+        }
+        PopoverAction::SettingsRadiusSlider => {
+            rt.state.dragging_settings_radius = true;
+            unsafe {
+                let _ = SetCapture(rt.settings_hwnd);
+            }
+            apply_settings_slider_x(rt, PopoverAction::SettingsRadiusSlider, x_dip);
+        }
+        PopoverAction::SettingsToggleModule(tok) => {
+            let m = &mut rt.state.settings.modules;
+            match tok {
+                ModuleToggle::Start => m.start = !m.start,
+                ModuleToggle::Date => m.date = !m.date,
+                ModuleToggle::Music => m.music = !m.music,
+                ModuleToggle::Stats => m.stats = !m.stats,
+                ModuleToggle::Net => m.net = !m.net,
+                ModuleToggle::Bright => m.bright = !m.bright,
+                ModuleToggle::Vol => m.vol = !m.vol,
+                ModuleToggle::Wifi => m.wifi = !m.wifi,
+                ModuleToggle::Bat => m.bat = !m.bat,
+                ModuleToggle::Bin => m.bin = !m.bin,
+            }
+            rt.state.save_settings();
+            rt.dirty_settings = true;
+            rt.dirty_bar = true;
+        }
+        PopoverAction::SettingsToggleBehavior(tok) => {
+            match tok {
+                BehaviorToggle::AutoHide => {
+                    toggle_bar_pinned(rt);
+                }
+                BehaviorToggle::FullscreenHide => {
+                    rt.state.settings.behavior.fullscreen_hide =
+                        !rt.state.settings.behavior.fullscreen_hide;
+                    if !rt.state.settings.behavior.fullscreen_hide {
+                        apply_fullscreen_suppression(rt, false);
+                    }
+                    rt.state.save_settings();
+                }
+                BehaviorToggle::HoverMusic => {
+                    rt.state.settings.behavior.hover_music =
+                        !rt.state.settings.behavior.hover_music;
+                    rt.state.save_settings();
+                }
+                BehaviorToggle::ClickControls => {
+                    rt.state.settings.behavior.click_controls =
+                        !rt.state.settings.behavior.click_controls;
+                    rt.state.save_settings();
+                }
+                BehaviorToggle::Startup => {
+                    rt.state.settings.behavior.startup = !rt.state.settings.behavior.startup;
+                    system::set_windows_startup(rt.state.settings.behavior.startup);
+                    rt.state.save_settings();
+                }
+            }
+            rt.dirty_settings = true;
+            rt.dirty_bar = true;
+        }
+        PopoverAction::SettingsResetDefaults => {
+            let was_pinned = !rt.state.settings.behavior.auto_hide;
+            let prev_pos = rt.state.settings.position;
+            rt.state.settings = AppSettings::default();
+            system::set_windows_startup(false);
+            rt.state.save_settings();
+            if !was_pinned {
+                toggle_bar_pinned(rt);
+            }
+            if prev_pos != rt.state.settings.position {
+                apply_bar_position_change(rt);
+            }
+            rt.dirty_settings = true;
+            rt.dirty_bar = true;
+            if rt.state.open_popover.is_some() {
+                rt.dirty_pop = true;
+            }
+        }
+        PopoverAction::SettingsClose => {
+            rt.state.settings_open = false;
+            rt.state.save_settings();
+            rt.dirty_settings = true;
+            rt.dirty_bar = true;
+        }
+        _ => {}
+    }
+}
+
+fn submit_wifi_password(rt: &mut AppRuntime) {
+    let Some(target_ssid) = rt.state.wifi_expanded_ssid.clone() else {
+        return;
+    };
+    let Some(net) = rt
+        .state
+        .wifi
+        .networks
+        .iter()
+        .find(|n| n.ssid == target_ssid)
+        .cloned()
+    else {
+        return;
+    };
+    if rt.state.wifi_password.len() < 8 {
+        rt.state.wifi_error = Some("Password must be at least 8 characters".to_string());
+        rt.dirty_pop = true;
+        return;
+    }
+    let pw = rt.state.wifi_password.clone();
+    let auto_conn = rt.state.wifi_auto_connect;
+    rt.state.wifi_error = None;
+    rt.state.wifi_connecting_ssid = Some(net.ssid.clone());
+    rt.dirty_bar = true;
+    rt.dirty_pop = true;
+    let tx = rt.wifi_tx.clone();
+    std::thread::spawn(move || {
+        let ssid = net.ssid.clone();
+        let res =
+            system::connect_wifi_network(&net, Some(&pw), auto_conn).map(|_| system::read_wifi());
+        let _ = tx.send(WifiTaskResult::Connected(ssid, res));
+    });
+}
+
+fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(hwnd).is_err() {
+            return None;
+        }
+        let result = GetClipboardData(13 /* CF_UNICODETEXT */).ok().and_then(|h| {
+            let ptr = GlobalLock(windows::Win32::Foundation::HGLOBAL(h.0)) as *const u16;
+            if ptr.is_null() {
+                None
+            } else {
+                let mut len = 0usize;
+                while len < 256 && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
+                Some(text)
+            }
+        });
+        let _ = CloseClipboard();
+        result
+    }
+}
