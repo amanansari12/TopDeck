@@ -387,12 +387,12 @@ fn render_style_tab(
 
     let gap = 10.0;
     let card_w = (bw - gap) * 0.5;
-    let card_h = 64.0;
+    let card_h = 70.0;
     for (idx, style) in BarStyle::ALL.iter().enumerate() {
         let col = (idx % 2) as f32;
         let row = (idx / 2) as f32;
         let cx = bx + col * (card_w + gap);
-        let cy = 68.0 + row * (card_h + 9.0);
+        let cy = 68.0 + row * (card_h + 8.0);
         let cr = RectF {
             x: cx,
             y: cy,
@@ -419,32 +419,32 @@ fn render_style_tab(
         );
 
         // Mini wireframe bar preview
-        canvas.fill_round_rect(cx + 10.0, cy + 10.0, card_w - 20.0, 18.0, 6.0, rgba(255, 255, 255, 0.05));
+        canvas.fill_round_rect(cx + 10.0, cy + 8.0, card_w - 20.0, 16.0, 6.0, rgba(255, 255, 255, 0.05));
         let bar_col = if active { accent_col } else { muted_col };
         match style {
             BarStyle::Unified => {
-                canvas.fill_round_rect(cx + 12.0, cy + 14.0, card_w - 24.0, 10.0, 3.0, bar_col);
+                canvas.fill_round_rect(cx + 12.0, cy + 11.0, card_w - 24.0, 10.0, 3.0, bar_col);
             }
             BarStyle::Notch => {
                 let nw = card_w * 0.56;
                 let nx = cx + (card_w - nw) * 0.5;
-                canvas.fill_round_rect(nx, cy + 14.0, nw, 10.0, 5.0, bar_col);
+                canvas.fill_round_rect(nx, cy + 11.0, nw, 10.0, 5.0, bar_col);
             }
             BarStyle::Minimal => {
                 for seg_x in [cx + 18.0, cx + card_w * 0.44, cx + card_w - 50.0] {
-                    canvas.fill_circle(seg_x + 8.0, cy + 19.0, 3.0, bar_col);
+                    canvas.fill_circle(seg_x + 8.0, cy + 16.0, 3.0, bar_col);
                 }
             }
             _ => {
                 let r = if *style == BarStyle::Cyber { 2.0 } else { 5.0 };
-                canvas.fill_round_rect(cx + 14.0, cy + 14.0, 48.0, 10.0, r, bar_col);
-                canvas.fill_round_rect(cx + card_w * 0.5 - 26.0, cy + 14.0, 52.0, 10.0, r, bar_col);
-                canvas.fill_round_rect(cx + card_w - 64.0, cy + 14.0, 50.0, 10.0, r, bar_col);
+                canvas.fill_round_rect(cx + 14.0, cy + 11.0, 48.0, 10.0, r, bar_col);
+                canvas.fill_round_rect(cx + card_w * 0.5 - 26.0, cy + 11.0, 52.0, 10.0, r, bar_col);
+                canvas.fill_round_rect(cx + card_w - 64.0, cy + 11.0, 50.0, 10.0, r, bar_col);
             }
         }
 
-        canvas.draw_text(style.display_name(), cx + 12.0, cy + 33.0, card_w - 24.0, 18.0, &canvas.fmt_semi, TextAlign::Left, text_col);
-        canvas.draw_text(style.description(), cx + 12.0, cy + 51.0, card_w - 24.0, 15.0, &canvas.fmt_small, TextAlign::Left, muted_col);
+        canvas.draw_text(style.display_name(), cx + 12.0, cy + 29.0, card_w - 24.0, 18.0, &canvas.fmt_semi, TextAlign::Left, text_col);
+        canvas.draw_text(style.description(), cx + 12.0, cy + 47.0, card_w - 24.0, 15.0, &canvas.fmt_small, TextAlign::Left, muted_col);
         state.settings_actions.push(HitAction {
             rect: cr,
             action: PopoverAction::SettingsPickStyle(*style),
@@ -452,18 +452,18 @@ fn render_style_tab(
     }
 
     // Bar Position Selector (Top Bar default vs Bottom Bar)
-    let py = 308.0;
-    canvas.fill_round_rect(bx, py, bw, 54.0, 14.0, chip_col);
-    canvas.stroke_round_rect(bx, py, bw, 54.0, 14.0, 1.0, border_col);
-    canvas.draw_text("Taskbar Position", bx + 14.0, py + 9.0, 200.0, 16.0, &canvas.fmt_semi, TextAlign::Left, text_col);
-    canvas.draw_text("Topbar (default) or Bottom — popups open opposite", bx + 14.0, py + 28.0, 280.0, 15.0, &canvas.fmt_small, TextAlign::Left, muted_col);
+    let py = 310.0;
+    canvas.fill_round_rect(bx, py, bw, 56.0, 14.0, chip_col);
+    canvas.stroke_round_rect(bx, py, bw, 56.0, 14.0, 1.0, border_col);
+    canvas.draw_text("Taskbar Position", bx + 14.0, py + 10.0, 200.0, 17.0, &canvas.fmt_semi, TextAlign::Left, text_col);
+    canvas.draw_text("Topbar (default) or Bottom — popups open opposite", bx + 14.0, py + 30.0, 280.0, 16.0, &canvas.fmt_small, TextAlign::Left, muted_col);
 
     for (idx, pos) in BarPosition::ALL.iter().enumerate() {
         let btn_w = 82.0;
         let btn_x = bx + bw - 180.0 + idx as f32 * (btn_w + 6.0);
         let br = RectF {
             x: btn_x,
-            y: py + 12.0,
+            y: py + 13.0,
             w: btn_w,
             h: 30.0,
         };
@@ -499,23 +499,23 @@ fn render_style_tab(
     }
 
     // Corner Radius Slider
-    let ry = 372.0;
-    canvas.fill_round_rect(bx, ry, bw, 54.0, 14.0, chip_col);
-    canvas.stroke_round_rect(bx, ry, bw, 54.0, 14.0, 1.0, border_col);
+    let ry = 376.0;
+    canvas.fill_round_rect(bx, ry, bw, 56.0, 14.0, chip_col);
+    canvas.stroke_round_rect(bx, ry, bw, 56.0, 14.0, 1.0, border_col);
     canvas.draw_text(
         &format!("Corner Radius ({}px)", state.settings.radius_px),
         bx + 14.0,
-        ry + 9.0,
+        ry + 10.0,
         220.0,
-        16.0,
+        17.0,
         &canvas.fmt_semi,
         TextAlign::Left,
         text_col,
     );
-    canvas.draw_text("4px sharp technical vs 16px capsule pill", bx + 14.0, ry + 28.0, 250.0, 15.0, &canvas.fmt_small, TextAlign::Left, muted_col);
+    canvas.draw_text("4px sharp technical vs 16px capsule pill", bx + 14.0, ry + 30.0, 250.0, 16.0, &canvas.fmt_small, TextAlign::Left, muted_col);
     let rr = RectF {
         x: bx + bw - 190.0,
-        y: ry + 16.0,
+        y: ry + 17.0,
         w: 174.0,
         h: 22.0,
     };
@@ -616,7 +616,7 @@ fn render_behavior_tab(
         (BehaviorToggle::FullscreenHide, "Hide in Fullscreen Video/Games", "Drop cleanly beneath fullscreen media & games", b.fullscreen_hide),
         (BehaviorToggle::HoverMusic, "Hover-Open Info Popovers", "Music & Recycle Bin open on hover (Wi-Fi on click)", b.hover_music),
         (BehaviorToggle::ClickControls, "Click-Only Hardware Cards", "System Monitor, Brightness & Volume open cleanly on click", b.click_controls),
-        (BehaviorToggle::Startup, "Run TopDeck on Windows Startup", "Register TopDeck in HKCU\\...\\Run automatically", b.startup),
+        (BehaviorToggle::Startup, "Run TopDeck on Windows Startup", "Launch immediately at Windows logon via Task Scheduler", b.startup),
     ];
 
     let row_h = 50.0;

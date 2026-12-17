@@ -1952,18 +1952,21 @@ fn render_app_preview_popover(canvas: &LayeredCanvas, state: &mut AppState, id: 
         rgba_t(preview_theme.border_rgba),
     );
 
-    let drew_live = tab
-        .hwnd
-        .map(|h| {
-            canvas.draw_window_preview(
-                h,
-                preview_r.x + 2.0,
-                preview_r.y + 2.0,
-                preview_r.w - 4.0,
-                preview_r.h - 4.0,
-            )
-        })
-        .unwrap_or(false);
+    let drew_live = if state.thumb_active {
+        true
+    } else {
+        tab.hwnd
+            .map(|h| {
+                canvas.draw_window_preview(
+                    h,
+                    preview_r.x + 2.0,
+                    preview_r.y + 2.0,
+                    preview_r.w - 4.0,
+                    preview_r.h - 4.0,
+                )
+            })
+            .unwrap_or(false)
+    };
 
     if !drew_live {
         canvas.draw_tab_icon(

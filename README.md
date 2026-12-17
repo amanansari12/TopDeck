@@ -20,9 +20,9 @@ Designed to stay minimal, crisp, and fast without replacing or locking you out o
 
 Grab the latest pre-built release directly from **[Latest GitHub Release](https://github.com/amanansari12/TopDeck/releases/latest)**:
 
-- **Windows Installer (Recommended):** [Download Latest `TopDeck-Setup-1.0.0-win64.exe`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-Setup-1.0.0-win64.exe)  
+- **Windows Installer (Recommended):** [Download Latest `TopDeck-Setup-1.1.0-win64.exe`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-Setup-1.1.0-win64.exe)  
   Installs to `%LOCALAPPDATA%\Programs\TopDeck`, adds Start Menu & Desktop shortcuts, and registers an uninstaller in Windows **Installed Apps**.
-- **Portable ZIP:** [Download Latest `TopDeck-1.0.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-1.0.0-win64-portable.zip)  
+- **Portable ZIP:** [Download Latest `TopDeck-1.1.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-1.1.0-win64-portable.zip)  
   Extract and run `TopDeck.exe` directly with no installation.
 
 > **Note on Windows SmartScreen ("Windows protected your PC"):**  
@@ -31,10 +31,12 @@ Grab the latest pre-built release directly from **[Latest GitHub Release](https:
 > - **100% Open Source & Non-Intrusive:** All source code (`src/` and `installer/`) is fully visible in this repository—zero telemetry, no administrator rights required, and no Windows system files are modified. You can exit anytime (`Ctrl + Alt + Q` or `Shift + Right-Click`) or uninstall cleanly from Windows **Installed Apps**.
 > - **Prefer to compile yourself?** Follow [Build from Source](#build-from-source) below to produce the exact same binary locally.
 
-### Verify Download Checksums (`SHA-256`, `v1.0.0`)
-Verify downloaded files in PowerShell with `Get-FileHash <filename> -Algorithm SHA256`:
-- `TopDeck-Setup-1.0.0-win64.exe`: `15389C47458D3A88D9EA456AE8BDEF3C47835DABD9D5544C2869E6550AC5189A`
-- `TopDeck-1.0.0-win64-portable.zip`: `2AFE4984E70BAED46187FE52D5AFF01753D51DFFAAF3BA87DD44C8258C4F82B9`
+### Verify Download (`v1.1.0`)
+Verify downloaded files in PowerShell against the checksums published on the [GitHub Release page](https://github.com/amanansari12/TopDeck/releases/latest):
+```powershell
+Get-FileHash TopDeck-Setup-1.1.0-win64.exe -Algorithm SHA256
+Get-FileHash TopDeck-1.1.0-win64-portable.zip -Algorithm SHA256
+```
 
 ---
 
@@ -90,7 +92,7 @@ All changes apply live with zero restart required across **4 Settings tabs**:
    - `Cyber Crisp` — Sharp corners with crisp accent borders
 3. **Modules & Order** — Toggle each module live:
    - Start Button, Date & Time Pill, Music & Media Pill, CPU & RAM Usage, Network Down Speed, Display Brightness, Volume & App Mixer, Wi-Fi Network, Battery, Recycle Bin
-4. **Apps & System** — Behavior toggles & **Run TopDeck on Windows Startup** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
+4. **Apps & System** — Behavior toggles & **Run TopDeck on Windows Startup** (instant `ONLOGON` Task Scheduler launch)
 
 ---
 
@@ -156,7 +158,7 @@ TopDeck persists user preferences automatically with no manual config editing ne
 
 - **Settings file:** `%APPDATA%\topdeck\settings.tsv` *(automatically migrates legacy `%APPDATA%\aurabar\settings.tsv` on first read if present)*
 - **Pinned apps:** `%APPDATA%\topdeck\pins.tsv`
-- **Windows Startup entry (optional):** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`TopDeck`)
+- **Windows Startup entry (optional):** Task Scheduler `TopDeck` logon task (zero-delay `ONLOGON`)
 
 ---
 

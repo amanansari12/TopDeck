@@ -163,7 +163,7 @@ fn register_uninstall_entry(dir: &Path, app_exe: &Path, uninstall_exe: &Path) {
     let size_kb = (APP_BYTES.len() / 1024).max(1) as u32;
 
     set_reg_sz(hkey, w!("DisplayName"), "TopDeck");
-    set_reg_sz(hkey, w!("DisplayVersion"), "1.0.0");
+    set_reg_sz(hkey, w!("DisplayVersion"), "1.1.0");
     set_reg_sz(hkey, w!("Publisher"), "TopDeck");
     set_reg_sz(hkey, w!("InstallLocation"), &dir.to_string_lossy());
     set_reg_sz(hkey, w!("DisplayIcon"), &format!("{app_str},0"));
@@ -187,7 +187,7 @@ fn run_install() {
     };
 
     let prompt = format!(
-        "Install TopDeck v1.0.0?\n\n\
+        "Install TopDeck v1.1.0?\n\n\
          Install folder:\n{}\n\n\
          This setup will:\n\
          • Install TopDeck.exe\n\
@@ -229,7 +229,7 @@ fn run_install() {
 
     register_uninstall_entry(&dir, &app_exe, &uninstall_exe);
 
-    let done_msg = "TopDeck v1.0.0 was installed successfully!\n\nLaunch TopDeck now?";
+    let done_msg = "TopDeck v1.1.0 was installed successfully!\n\nLaunch TopDeck now?";
     if msg_box(done_msg, "TopDeck Setup", MB_YESNO.0 | MB_ICONINFORMATION.0) == IDYES.0 {
         let exe_w = to_wide(&app_exe.to_string_lossy());
         let dir_w = to_wide(&dir.to_string_lossy());
@@ -277,6 +277,10 @@ fn run_uninstall() {
             let _ = RegCloseKey(run_key);
         }
     }
+    let _ = Command::new("schtasks")
+        .args(["/Delete", "/TN", "TopDeck", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
 
     let (start_lnk, desktop_lnk) = shortcut_paths();
     if let Some(p) = start_lnk {

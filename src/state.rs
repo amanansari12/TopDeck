@@ -751,6 +751,7 @@ pub struct AppState {
     pub popover_leave_deadline: Option<Instant>,
     pub cursor_in_popover: bool,
     pub cursor_in_bar: bool,
+    pub thumb_active: bool,
     pub hover_zone: HoverZone,
 
     // Live Wi-Fi popover interactive state
@@ -926,6 +927,7 @@ impl AppState {
             popover_leave_deadline: None,
             cursor_in_popover: false,
             cursor_in_bar: false,
+            thumb_active: false,
             hover_zone: HoverZone::None,
             wifi_expanded_ssid: None,
             wifi_password: String::new(),

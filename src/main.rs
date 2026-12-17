@@ -10,12 +10,19 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ValidateRect;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateRoundRectRgn, DeleteObject, SetWindowRgn, ValidateRect, HGDIOBJ,
+};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+};
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -30,21 +37,51 @@ use windows::Win32::UI::Shell::{
 const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_BOTTOM,
-    HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE, MSG, SM_CXSCREEN, SM_CYSCREEN,
-    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR, WM_DESTROY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowLongW, GetWindowRect, IsWindow, KillTimer, LoadCursorW, LoadIconW, PostQuitMessage,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE,
+    HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE, MSG, SM_CXSCREEN,
+    SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SYSCOMMAND, WM_TIMER,
+    WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 const WM_APPBAR_CALLBACK: u32 = WM_USER + 101;
+const DWM_TNP_RECTDESTINATION: u32 = 0x0000_0001;
+const DWM_TNP_OPACITY: u32 = 0x0000_0004;
+const DWM_TNP_VISIBLE: u32 = 0x0000_0008;
+const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x0000_0010;
+
+#[repr(C)]
+struct RawDwmThumbnailProperties {
+    dw_flags: u32,
+    rc_destination: RECT,
+    rc_source: RECT,
+    opacity: u8,
+    f_visible: BOOL,
+    f_source_client_area_only: BOOL,
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmRegisterThumbnail(
+        hwnd_destination: HWND,
+        hwnd_source: HWND,
+        ph_thumbnail_id: *mut isize,
+    ) -> i32;
+    fn DwmUnregisterThumbnail(h_thumbnail_id: isize) -> i32;
+    fn DwmQueryThumbnailSourceSize(h_thumbnail: isize, p_size: *mut SIZE) -> i32;
+    fn DwmUpdateThumbnailProperties(
+        h_thumbnail_id: isize,
+        ptn_properties: *const RawDwmThumbnailProperties,
+    ) -> i32;
+}
 
 use state::{
-    AppSettings, AppState, BarPosition, BehaviorToggle, HoverZone, MediaPlaybackState,
-    MediaSource, ModuleToggle, PopoverAction, PopoverKind, WifiInfo,
+    AppSettings, AppState, AudioInfo, BarPosition, BatteryInfo, BehaviorToggle, HoverZone,
+    MediaPlaybackState, MediaSource, ModuleToggle, OpenAppWindow, PopoverAction, PopoverKind,
+    PowerMode, RectF, RecycleBinInfo, WifiInfo,
 };
 use ui::canvas::LayeredCanvas;
 use ui::render_bar::{render_bar, BAR_HEIGHT_DIP, HIDDEN_STRIP_DIP};
@@ -64,17 +101,31 @@ enum WifiTaskResult {
     Forgot(WifiInfo),
 }
 
+enum StartupTaskResult {
+    Audio(AudioInfo),
+    Brightness(u32),
+    Wifi(WifiInfo),
+    Battery(BatteryInfo),
+    RecycleBin(RecycleBinInfo),
+    OpenWindows(Vec<OpenAppWindow>),
+}
+
 struct AppRuntime {
     state: AppState,
     bar_hwnd: HWND,
     pop_hwnd: HWND,
+    thumb_hwnd: HWND,
     settings_hwnd: HWND,
+    active_thumb: isize,
+    active_thumb_src: isize,
+    thumb_rgn_size: (i32, i32),
     bar_canvas: LayeredCanvas,
     pop_canvas: LayeredCanvas,
     settings_canvas: LayeredCanvas,
     media_bridge: MediaBridge,
     wifi_tx: mpsc::Sender<WifiTaskResult>,
     wifi_rx: mpsc::Receiver<WifiTaskResult>,
+    startup_rx: mpsc::Receiver<StartupTaskResult>,
     sys_sampler: system::SystemStatsSampler,
     dpi_scale: f32,
     screen_w_px: i32,
@@ -103,8 +154,40 @@ fn with_runtime<F: FnOnce(&mut AppRuntime)>(f: F) {
     });
 }
 
+fn spawn_startup_probes(power_mode: PowerMode, startup_enabled: bool) -> mpsc::Receiver<StartupTaskResult> {
+    let (tx, rx) = mpsc::channel();
+
+    // Fast local COM/Win32 probes off the UI thread so the bar window appears immediately
+    let tx_fast = tx.clone();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let _ = tx_fast.send(StartupTaskResult::OpenWindows(system::scan_open_windows()));
+        let _ = tx_fast.send(StartupTaskResult::Audio(audio::read_audio()));
+        let _ = tx_fast.send(StartupTaskResult::Battery(system::read_battery(power_mode)));
+        let _ = tx_fast.send(StartupTaskResult::RecycleBin(system::read_recycle_bin()));
+        unsafe {
+            CoUninitialize();
+        }
+    });
+
+    // Potentially slow DDC/CI / PowerShell-WMI & WLAN probes plus startup-task migration
+    std::thread::spawn(move || {
+        let _ = tx.send(StartupTaskResult::Brightness(brightness::read_brightness()));
+        let _ = tx.send(StartupTaskResult::Wifi(system::read_wifi()));
+        if startup_enabled && !system::is_windows_startup_task_present() {
+            system::set_windows_startup(true);
+        }
+    });
+
+    rx
+}
+
 fn main() {
     unsafe {
+        // Briefly boost priority during launch so TopDeck renders ahead of heavy logon apps
+        let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -122,6 +205,7 @@ fn main() {
 
     let bar_class = w!("TopDeckMainWindow");
     let pop_class = w!("TopDeckPopoverWindow");
+    let thumb_class = w!("TopDeckThumbWindow");
     let set_class = w!("TopDeckSettingsWindow");
 
     unsafe {
@@ -147,6 +231,17 @@ fn main() {
         };
         RegisterClassW(&wc_pop);
 
+        let wc_thumb = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(thumb_wnd_proc),
+            hInstance: hinstance.into(),
+            hIcon: app_icon,
+            hCursor: cursor,
+            lpszClassName: thumb_class,
+            ..Default::default()
+        };
+        RegisterClassW(&wc_thumb);
+
         let wc_set = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(settings_wnd_proc),
@@ -161,6 +256,7 @@ fn main() {
 
     let bar_ex_style =
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    let thumb_ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
     let set_ex_style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
 
     let bar_hwnd = unsafe {
@@ -197,6 +293,24 @@ fn main() {
             None,
         )
         .expect("Failed to create TopDeck popover window")
+    };
+
+    let thumb_hwnd = unsafe {
+        CreateWindowExW(
+            thumb_ex_style,
+            thumb_class,
+            w!("TopDeckThumb"),
+            WS_POPUP,
+            0,
+            0,
+            200,
+            110,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .expect("Failed to create TopDeck thumbnail window")
     };
 
     let set_w_px = (SETTINGS_W_DIP * dpi_scale).round() as i32;
@@ -240,14 +354,9 @@ fn main() {
     state.today_day = d;
     state.cal_year = y;
     state.cal_month = m;
-    state.audio = audio::read_audio();
-    state.brightness.level_pct = brightness::read_brightness();
-    state.wifi = system::read_wifi();
-    state.battery = system::read_battery(state.battery.power_mode);
-    state.recycle_bin = system::read_recycle_bin();
-    let mut sys_sampler = system::SystemStatsSampler::new();
-    state.sys_stats = sys_sampler.sample();
-    state.sync_open_windows(&system::scan_open_windows());
+    let power_mode = state.battery.power_mode;
+    let startup_enabled = state.settings.behavior.startup;
+    let sys_sampler = system::SystemStatsSampler::new();
 
     let mut bar_canvas =
         LayeredCanvas::new(dpi_scale).expect("Direct2D init failed");
@@ -259,19 +368,25 @@ fn main() {
 
     let media_bridge = start_media_worker();
     let (wifi_tx, wifi_rx) = mpsc::channel();
+    let startup_rx = spawn_startup_probes(power_mode, startup_enabled);
 
     RUNTIME.with(|cell| {
         *cell.borrow_mut() = Some(AppRuntime {
             state,
             bar_hwnd,
             pop_hwnd,
+            thumb_hwnd,
             settings_hwnd,
+            active_thumb: 0,
+            active_thumb_src: 0,
+            thumb_rgn_size: (0, 0),
             bar_canvas,
             pop_canvas,
             settings_canvas,
             media_bridge,
             wifi_tx,
             wifi_rx,
+            startup_rx,
             sys_sampler,
             dpi_scale,
             screen_w_px,
@@ -304,6 +419,7 @@ fn main() {
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
         let _ = SetTimer(bar_hwnd, 1, 50, None);
+        let _ = SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
     }
 
     let mut msg = MSG::default();
@@ -579,8 +695,112 @@ fn sync_settings_window(rt: &mut AppRuntime) {
     rt.dirty_settings = false;
 }
 
+fn hide_thumb_window(rt: &mut AppRuntime) {
+    rt.state.thumb_active = false;
+    if rt.active_thumb != 0 {
+        unsafe {
+            let _ = DwmUnregisterThumbnail(rt.active_thumb);
+        }
+        rt.active_thumb = 0;
+        rt.active_thumb_src = 0;
+    }
+    unsafe {
+        let _ = ShowWindow(rt.thumb_hwnd, SW_HIDE);
+    }
+}
+
+fn prepare_dwm_thumbnail(
+    rt: &mut AppRuntime,
+    kind: PopoverKind,
+    pop_x_px: i32,
+    pop_y_px: i32,
+    w_dip: f32,
+) -> Option<(i32, i32, i32, i32)> {
+    let PopoverKind::AppPreview(id) = kind else {
+        hide_thumb_window(rt);
+        return None;
+    };
+    let target_raw = rt
+        .state
+        .open_tabs
+        .iter()
+        .find(|t| t.id == id && t.is_open)
+        .and_then(|t| t.hwnd)
+        .unwrap_or(0);
+    if target_raw == 0 {
+        hide_thumb_window(rt);
+        return None;
+    }
+    let target_hwnd = HWND(target_raw as *mut c_void);
+    if !unsafe { IsWindow(target_hwnd).as_bool() } {
+        hide_thumb_window(rt);
+        return None;
+    }
+
+    if rt.active_thumb == 0 || rt.active_thumb_src != target_raw {
+        if rt.active_thumb != 0 {
+            unsafe {
+                let _ = DwmUnregisterThumbnail(rt.active_thumb);
+            }
+            rt.active_thumb = 0;
+            rt.active_thumb_src = 0;
+        }
+        let mut tid = 0isize;
+        let hr = unsafe { DwmRegisterThumbnail(rt.thumb_hwnd, target_hwnd, &mut tid) };
+        if hr < 0 || tid == 0 {
+            hide_thumb_window(rt);
+            return None;
+        }
+        rt.active_thumb = tid;
+        rt.active_thumb_src = target_raw;
+    }
+
+    let mut src_sz = SIZE::default();
+    let hr_sz = unsafe { DwmQueryThumbnailSourceSize(rt.active_thumb, &mut src_sz) };
+    if hr_sz < 0 || src_sz.cx <= 0 || src_sz.cy <= 0 {
+        hide_thumb_window(rt);
+        return None;
+    }
+
+    let tx = pop_x_px + (11.0 * rt.dpi_scale).round() as i32;
+    let ty = pop_y_px + (35.0 * rt.dpi_scale).round() as i32;
+    let tw = ((w_dip - 22.0) * rt.dpi_scale).round().max(40.0) as i32;
+    let th = (110.0 * rt.dpi_scale).round().max(40.0) as i32;
+
+    let scale = (tw as f32 / src_sz.cx as f32).min(th as f32 / src_sz.cy as f32);
+    let draw_w = (src_sz.cx as f32 * scale).round().max(1.0) as i32;
+    let draw_h = (src_sz.cy as f32 * scale).round().max(1.0) as i32;
+    let dx = (tw - draw_w) / 2;
+    let dy = (th - draw_h) / 2;
+
+    let props = RawDwmThumbnailProperties {
+        dw_flags: DWM_TNP_RECTDESTINATION
+            | DWM_TNP_OPACITY
+            | DWM_TNP_VISIBLE
+            | DWM_TNP_SOURCECLIENTAREAONLY,
+        rc_destination: RECT {
+            left: dx,
+            top: dy,
+            right: dx + draw_w,
+            bottom: dy + draw_h,
+        },
+        rc_source: RECT::default(),
+        opacity: 255,
+        f_visible: BOOL(1),
+        f_source_client_area_only: BOOL(0),
+    };
+    let hr_upd = unsafe { DwmUpdateThumbnailProperties(rt.active_thumb, &props) };
+    if hr_upd < 0 {
+        hide_thumb_window(rt);
+        return None;
+    }
+    rt.state.thumb_active = true;
+    Some((tx, ty, tw, th))
+}
+
 fn sync_popover_window(rt: &mut AppRuntime) {
     let Some(kind) = rt.state.open_popover else {
+        hide_thumb_window(rt);
         unsafe {
             let _ = ShowWindow(rt.pop_hwnd, SW_HIDE);
         }
@@ -592,18 +812,7 @@ fn sync_popover_window(rt: &mut AppRuntime) {
     let w_px = (w_dip * rt.dpi_scale).round() as i32;
     let h_px = (h_dip * rt.dpi_scale).round() as i32;
 
-    let zone = match kind {
-        PopoverKind::Music => HoverZone::MusicPill,
-        PopoverKind::DateTime => HoverZone::DateTimePill,
-        PopoverKind::Brightness => HoverZone::BrightnessPill,
-        PopoverKind::Volume => HoverZone::VolumePill,
-        PopoverKind::Wifi => HoverZone::WifiPill,
-        PopoverKind::Battery => HoverZone::BatteryPill,
-        PopoverKind::SystemStats => HoverZone::SystemStatsPill,
-        PopoverKind::RecycleBin => HoverZone::RecycleBinBtn,
-        PopoverKind::AddTab => HoverZone::AddTabBtn,
-        PopoverKind::AppPreview(id) => HoverZone::AppTab(id),
-    };
+    let zone = popover_trigger_zone(kind);
 
     let anchor_cx_dip = rt
         .state
@@ -623,6 +832,8 @@ fn sync_popover_window(rt: &mut AppRuntime) {
         BarPosition::Bottom => (rt.bar_y_px - h_px - gap_px).max(8),
     };
 
+    let thumb_rect = prepare_dwm_thumbnail(rt, kind, pop_x_px, pop_y_px, w_dip);
+
     unsafe {
         let _ = SetWindowPos(
             rt.pop_hwnd,
@@ -638,6 +849,28 @@ fn sync_popover_window(rt: &mut AppRuntime) {
     if rt.pop_canvas.begin_frame() {
         render_popover(&rt.pop_canvas, &mut rt.state, kind, w_dip, h_dip);
         rt.pop_canvas.end_frame_and_present(rt.pop_hwnd);
+    }
+    if let Some((tx, ty, tw, th)) = thumb_rect {
+        unsafe {
+            if rt.thumb_rgn_size != (tw, th) {
+                let rad = (16.0 * rt.dpi_scale).round() as i32;
+                let rgn = CreateRoundRectRgn(0, 0, tw + 1, th + 1, rad, rad);
+                if SetWindowRgn(rt.thumb_hwnd, rgn, true) != 0 {
+                    rt.thumb_rgn_size = (tw, th);
+                } else {
+                    let _ = DeleteObject(HGDIOBJ(rgn.0));
+                }
+            }
+            let _ = SetWindowPos(
+                rt.thumb_hwnd,
+                HWND_TOPMOST,
+                tx,
+                ty,
+                tw,
+                th,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
     }
     rt.dirty_pop = false;
 }
@@ -720,6 +953,56 @@ fn close_popover(rt: &mut AppRuntime) {
     }
     sync_popover_window(rt);
     maybe_schedule_bar_hide(rt);
+}
+
+fn popover_trigger_zone(kind: PopoverKind) -> HoverZone {
+    match kind {
+        PopoverKind::Music => HoverZone::MusicPill,
+        PopoverKind::DateTime => HoverZone::DateTimePill,
+        PopoverKind::Brightness => HoverZone::BrightnessPill,
+        PopoverKind::Volume => HoverZone::VolumePill,
+        PopoverKind::Wifi => HoverZone::WifiPill,
+        PopoverKind::Battery => HoverZone::BatteryPill,
+        PopoverKind::SystemStats => HoverZone::SystemStatsPill,
+        PopoverKind::RecycleBin => HoverZone::RecycleBinBtn,
+        PopoverKind::AddTab => HoverZone::AddTabBtn,
+        PopoverKind::AppPreview(id) => HoverZone::AppTab(id),
+    }
+}
+
+fn cursor_in_popover_or_trigger(rt: &AppRuntime, kind: PopoverKind, pt: POINT) -> (bool, bool) {
+    let in_pop = point_in_hwnd(rt.pop_hwnd, pt)
+        || (rt.state.thumb_active && point_in_hwnd(rt.thumb_hwnd, pt));
+    if in_pop {
+        return (true, true);
+    }
+    let mut bar_rc = RECT::default();
+    if unsafe { GetWindowRect(rt.bar_hwnd, &mut bar_rc) }.is_err() {
+        return (false, false);
+    }
+    let bx_dip = (pt.x - bar_rc.left) as f32 / rt.dpi_scale;
+    let by_dip = (pt.y - bar_rc.top) as f32 / rt.dpi_scale;
+    let zone = popover_trigger_zone(kind);
+    let in_trigger_bridge = rt
+        .state
+        .bar_hitboxes
+        .iter()
+        .find(|(_, z)| *z == zone)
+        .map(|(r, _)| {
+            let (top_pad, bot_pad) = match rt.state.settings.position {
+                BarPosition::Top => (4.0, 12.0),
+                BarPosition::Bottom => (12.0, 4.0),
+            };
+            let bridge = RectF {
+                x: r.x - 3.0,
+                y: r.y - top_pad,
+                w: r.w + 6.0,
+                h: r.h + top_pad + bot_pad,
+            };
+            bridge.contains(bx_dip, by_dip)
+        })
+        .unwrap_or(false);
+    (false, in_trigger_bridge)
 }
 
 fn hit_zone_at(state: &AppState, x_dip: f32, y_dip: f32) -> HoverZone {
@@ -1115,12 +1398,96 @@ unsafe extern "system" fn bar_wnd_proc(
                     }
                 }
 
+                // Authoritative cursor-bounds & hover-grace check for unpinned hover modals
+                // (prevents Preview / Recycle Bin / Music cards staying stuck if WM_MOUSELEAVE is missed)
+                if let Some(kind) = rt.state.open_popover {
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        let (in_pop, in_trigger_or_pop) =
+                            cursor_in_popover_or_trigger(rt, kind, pt);
+                        rt.state.cursor_in_popover = in_pop;
+
+                        if rt.state.pinned_popover.is_none() {
+                            let dragging = rt.state.dragging_brightness
+                                || rt.state.dragging_volume
+                                || rt.state.dragging_app_volume.is_some()
+                                || rt.state.dragging_seek;
+                            if in_trigger_or_pop || dragging {
+                                rt.state.popover_leave_deadline = None;
+                            } else if rt.state.popover_leave_deadline.is_none() {
+                                rt.state.popover_leave_deadline =
+                                    Some(now + Duration::from_millis(200));
+                            }
+                        }
+                    }
+                } else {
+                    rt.state.cursor_in_popover = false;
+                }
+
                 // Hover-grace timer for pill popovers (keeps bridge open across 6px gap)
                 if let Some(deadline) = rt.state.popover_leave_deadline {
                     if now >= deadline {
                         rt.state.popover_leave_deadline = None;
                         if rt.state.pinned_popover.is_none() && !rt.state.cursor_in_popover {
                             close_popover(rt);
+                        }
+                    }
+                }
+
+                // Non-blocking initial hardware/system probe updates
+                while let Ok(res) = rt.startup_rx.try_recv() {
+                    match res {
+                        StartupTaskResult::Audio(info) => {
+                            if !rt.state.dragging_volume && rt.state.dragging_app_volume.is_none() {
+                                rt.state.audio = info;
+                                rt.dirty_bar = true;
+                                if matches!(
+                                    rt.state.open_popover,
+                                    Some(PopoverKind::Volume | PopoverKind::Music)
+                                ) {
+                                    rt.dirty_pop = true;
+                                }
+                            }
+                        }
+                        StartupTaskResult::Brightness(pct) => {
+                            if !rt.state.dragging_brightness {
+                                rt.state.brightness.level_pct = pct;
+                                rt.dirty_bar = true;
+                                if rt.state.open_popover == Some(PopoverKind::Brightness) {
+                                    rt.dirty_pop = true;
+                                }
+                            }
+                        }
+                        StartupTaskResult::Wifi(info) => {
+                            if !rt.state.wifi_scanning && rt.state.wifi_connecting_ssid.is_none() {
+                                rt.state.wifi = info;
+                                rt.dirty_bar = true;
+                                if rt.state.open_popover == Some(PopoverKind::Wifi) {
+                                    rt.dirty_pop = true;
+                                }
+                            }
+                        }
+                        StartupTaskResult::Battery(info) => {
+                            rt.state.battery = info;
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::Battery) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                        StartupTaskResult::RecycleBin(info) => {
+                            rt.state.recycle_bin = info;
+                            rt.dirty_bar = true;
+                            if rt.state.open_popover == Some(PopoverKind::RecycleBin) {
+                                rt.dirty_pop = true;
+                            }
+                        }
+                        StartupTaskResult::OpenWindows(wins) => {
+                            if rt.state.sync_open_windows(&wins) {
+                                rt.dirty_bar = true;
+                                if rt.state.open_popover == Some(PopoverKind::AddTab) {
+                                    rt.dirty_pop = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -1427,8 +1794,27 @@ unsafe extern "system" fn bar_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            with_runtime(|rt| hide_thumb_window(rt));
             remove_appbar(hwnd);
             PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn thumb_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => LRESULT(-1), // HTTRANSPARENT: pass hover & clicks directly to pop_hwnd underneath
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let _ = ValidateRect(hwnd, None);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1610,10 +1996,21 @@ unsafe extern "system" fn pop_wnd_proc(
                 if !dragging
                     && rt.state.open_popover.is_some()
                     && rt.state.pinned_popover.is_none()
-                    && !rt.state.cursor_in_bar
                 {
-                    rt.state.popover_leave_deadline =
-                        Some(Instant::now() + Duration::from_millis(220));
+                    let mut pt = POINT::default();
+                    let in_trigger = rt
+                        .state
+                        .open_popover
+                        .and_then(|kind| {
+                            unsafe { GetCursorPos(&mut pt) }.ok().map(|_| {
+                                cursor_in_popover_or_trigger(rt, kind, pt).1
+                            })
+                        })
+                        .unwrap_or(false);
+                    if !in_trigger {
+                        rt.state.popover_leave_deadline =
+                            Some(Instant::now() + Duration::from_millis(200));
+                    }
                 }
             });
             LRESULT(0)
@@ -2222,7 +2619,8 @@ fn handle_settings_action(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32
                 }
                 BehaviorToggle::Startup => {
                     rt.state.settings.behavior.startup = !rt.state.settings.behavior.startup;
-                    system::set_windows_startup(rt.state.settings.behavior.startup);
+                    let enabled = rt.state.settings.behavior.startup;
+                    std::thread::spawn(move || system::set_windows_startup(enabled));
                     rt.state.save_settings();
                 }
             }
@@ -2233,7 +2631,7 @@ fn handle_settings_action(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32
             let was_pinned = !rt.state.settings.behavior.auto_hide;
             let prev_pos = rt.state.settings.position;
             rt.state.settings = AppSettings::default();
-            system::set_windows_startup(false);
+            std::thread::spawn(|| system::set_windows_startup(false));
             rt.state.save_settings();
             if !was_pinned {
                 toggle_bar_pinned(rt);

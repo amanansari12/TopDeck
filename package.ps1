@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0"
+    [string]$Version = "1.1.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,7 +36,7 @@ if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
 $SetupOut = Join-Path $DistDir "TopDeck-Setup-$Version-win64.exe"
-$ZipOut   = Join-Path $DistDir "TopDeck-$Version-win64-portable.zip"
+$ZipOut = Join-Path $DistDir "TopDeck-$Version-win64-portable.zip"
 
 Copy-Item (Join-Path $Root "installer\target\release\topdeck-setup.exe") $SetupOut -Force
 Copy-Item (Join-Path $Root "target\release\topdeck.exe") (Join-Path $StageDir "TopDeck.exe") -Force
