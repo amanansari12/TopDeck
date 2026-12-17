@@ -15,6 +15,17 @@ Grab the latest pre-built release directly from **[GitHub Releases](https://gith
 - **Portable ZIP:** [Download `TopDeck-0.1.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/download/v0.1.0/TopDeck-0.1.0-win64-portable.zip)  
   Extract and run `TopDeck.exe` directly with no installation.
 
+> **Note on Windows SmartScreen ("Windows protected your PC"):**  
+> Because TopDeck is a newly released open-source app and does not yet have a paid Authenticode code-signing certificate, Windows Defender SmartScreen displays an *"unrecognized app"* prompt on first download.  
+> - Click **More info → Run anyway** to launch safely.
+> - **100% Open Source & Non-Intrusive:** All source code (`src/` and `installer/`) is fully visible in this repository—zero telemetry, no administrator rights required, and no Windows system files are modified. You can exit anytime (`Ctrl + Alt + Q` or `Shift + Right-Click`) or uninstall cleanly from Windows **Installed Apps**.
+> - **Prefer to compile yourself?** Follow [Build from Source](#build-from-source) below to produce the exact same binary locally.
+
+### Verify Download Checksums (`SHA-256`, `v0.1.0`)
+Verify downloaded files in PowerShell with `Get-FileHash <filename> -Algorithm SHA256`:
+- `TopDeck-Setup-0.1.0-win64.exe`: `F7D3DD01FA74B0AADE9300C1A6D4B570043CC4C35A6FB2443185360C91124A85`
+- `TopDeck-0.1.0-win64-portable.zip`: `B480F51A566B1E82ED39B832533324D9B8327D9B9134E`
+
 ---
 
 ## Key Features
