@@ -20,10 +20,11 @@ Designed to stay minimal, crisp, and fast without replacing or locking you out o
 
 Grab the latest pre-built release directly from **[Latest GitHub Release](https://github.com/amanansari12/TopDeck/releases/latest)**:
 
-- **Windows Installer (Recommended):** [Download Latest `TopDeck-Setup-1.1.0-win64.exe`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-Setup-1.1.0-win64.exe)  
+- **Windows Installer (Recommended):** [Download Latest `TopDeck-Setup-1.2.0-win64.exe`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-Setup-1.2.0-win64.exe)  
   Installs to `%LOCALAPPDATA%\Programs\TopDeck`, adds Start Menu & Desktop shortcuts, and registers an uninstaller in Windows **Installed Apps**.
-- **Portable ZIP:** [Download Latest `TopDeck-1.1.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-1.1.0-win64-portable.zip)  
+- **Portable ZIP:** [Download Latest `TopDeck-1.2.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-1.2.0-win64-portable.zip)  
   Extract and run `TopDeck.exe` directly with no installation.
+- **What's New:** See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full `v1.2.0` changelog.
 
 > **Note on Windows SmartScreen ("Windows protected your PC"):**  
 > Because TopDeck is a newly released open-source app and does not yet have a paid Authenticode code-signing certificate, Windows Defender SmartScreen displays an *"unrecognized app"* prompt on first download.  
@@ -31,11 +32,11 @@ Grab the latest pre-built release directly from **[Latest GitHub Release](https:
 > - **100% Open Source & Non-Intrusive:** All source code (`src/` and `installer/`) is fully visible in this repository—zero telemetry, no administrator rights required, and no Windows system files are modified. You can exit anytime (`Ctrl + Alt + Q` or `Shift + Right-Click`) or uninstall cleanly from Windows **Installed Apps**.
 > - **Prefer to compile yourself?** Follow [Build from Source](#build-from-source) below to produce the exact same binary locally.
 
-### Verify Download (`v1.1.0`)
+### Verify Download (`v1.2.0`)
 Verify downloaded files in PowerShell against the checksums published on the [GitHub Release page](https://github.com/amanansari12/TopDeck/releases/latest):
 ```powershell
-Get-FileHash TopDeck-Setup-1.1.0-win64.exe -Algorithm SHA256
-Get-FileHash TopDeck-1.1.0-win64-portable.zip -Algorithm SHA256
+Get-FileHash TopDeck-Setup-1.2.0-win64.exe -Algorithm SHA256
+Get-FileHash TopDeck-1.2.0-win64-portable.zip -Algorithm SHA256
 ```
 
 ---
@@ -48,36 +49,37 @@ Get-FileHash TopDeck-1.1.0-win64-portable.zip -Algorithm SHA256
 - **Flicker-Free Auto-Hide:** Collapses into a thin centered edge strip when idle (`Ctrl + Alt + P` or the Pin toggle button) and reveals smoothly on hover without overlapping the bar and popovers.
 - **Fullscreen Awareness:** Automatically drops beneath fullscreen videos, browsers, and games when enabled.
 
-### Start Button & App Dock
-- **Optional Start Button:** Standalone Windows Start pill placed cleanly to the left of the app dock (toggleable in Settings).
-- **Live Running & Pinned Apps:** Displays pinned apps alongside open windows with clean names (no `.exe` clutter), native app icons (including Store/UWP and desktop apps), and an active dot indicator.
-- **Hover Window Previews:** Hovering over an open app icon displays a preview card with one-click **Pin / Unpin** and **Close** actions without leaving your current window.
-- **Inline App Drawer (`+`):** Add or pin extra apps from the inline launcher popover.
+### Start Button, App Dock & Searchable Pin Launcher (`+`)
+- **Optional Start Button:** Standalone Windows Start pill placed cleanly to the left of the app dock (accent-tinted and toggleable in Settings).
+- **Live Running & Pinned Apps:** Displays pinned apps alongside open windows with crisp proportional names (no `.exe` clutter, dynamic width so full names stay visible), native app icons (including Store/UWP and desktop apps), and an active dot indicator. The center island **grows toward the left** as you pin more apps.
+- **Hover Window Previews:** Hovering over an open app icon displays a live DWM preview card with one-click **Pin / Unpin** and **Close** actions without leaving your current window.
+- **Pin & Launch Apps Popover (`+`):** Search installed Start Menu apps live (auto-focused typing, blinking caret, `Ctrl + V`, `Esc` to clear/close), filter by **`All | Pinned | Open`**, scroll grouped sections (**Pinned to Dock**, **Running**, **Installed & Suggested**), and click **`+ Browse & Pin Custom App (.exe / .lnk)`** to pin any portable app or shortcut via the native Windows file picker.
 
 ### Music & Per-App Audio Controls
 - **Live Media Integration:** Reads active **Spotify** and **Windows System Media (SMTC)** sessions (`Playing`, `Paused`, and compact idle states).
+- **Accent-Aware Media Pill:** Stays calm muted grey when nothing is playing and follows your chosen accent color while active (badge, equalizer, and popover controls).
 - **Interactive Media Card:** Shows track title, artist/source, live playback state, **seekable progress timeline** (click or drag to seek), transport buttons (Previous / Play-Pause / Next), master volume, and **per-app volume sliders**.
 
 ### Interactive Wi-Fi Manager (Native WLAN)
 - **Live Connection Status:** Displays the active SSID and signal strength directly on the bar.
 - **Click-Only Network Modal:**
-  - **Wi-Fi Radio On/Off** toggle directly inside the card.
+  - **Wi-Fi Radio On/Off** toggle directly inside the card (follows your accent color along with the connected card & `Active` badge).
   - Multi-stage background scan (`WlanScan`) listing all visible networks in a **scrollable** list.
-  - **Inline Password Drawer** with keyboard typing and `Ctrl + V` clipboard paste support.
+  - **Inline Password Drawer** with blinking caret, keyboard typing, and `Ctrl + V` clipboard paste support.
   - **Connect**, **Disconnect**, and **Forget** actions for saved/new profiles.
 
 ### System & Hardware Modules
-- **System Monitor (`CPU` / `RAM` / `Net`):** Real-time processor load, memory percentage, and download speed on the bar, with a detailed System Monitor card on click.
-- **Display Brightness:** Scroll directly on the pill or click to open the slider card (supports external monitors via **DDC/CI** and laptop internal displays via **WMI**).
+- **System Monitor (`CPU` / `RAM` / `Net`):** Real-time processor load, memory percentage, and download speed on the bar, with a detailed System Monitor card on click featuring a compact single-row **`↓ Download` | `↑ Upload`** accent readout.
+- **Display Brightness & Night Light:** Scroll directly on the pill or click to open the slider card (external monitors via **DDC/CI**, laptop internal displays via **WMI**), plus a live **Windows Night Light On/Off** toggle switch.
 - **Volume & App Mixer:** Scroll on the pill or click to control master volume/mute and individual app sessions via **Windows Core Audio**.
-- **Battery:** Clean battery percentage indicator in the right island.
-- **Recycle Bin:** Item indicator with hover preview to **Empty** and single-click shortcut to open the Recycle Bin.
+- **Battery & Low Battery Alert:** Semantic battery icon (green / amber ≤ 35% / red ≤ 20%) with a Windows taskbar-style **charging plug icon**, automatic hide on desktops without a battery, and a configurable **3-second Low Battery Alert** toast (**`Off | 30% | 20%`**) with a one-click **Saver** button.
+- **Recycle Bin:** Item indicator with hover preview to **Empty** (non-blocking confirmation dialog) and single-click shortcut to open the Recycle Bin.
 - **Date & Time Calendar:** Click-only monthly calendar popover with Previous / Next month navigation and quick **Today** jump.
 
 ### Themes & Live Settings Studio (`TopDeck Settings`)
 All changes apply live with zero restart required across **4 Settings tabs**:
 
-1. **Themes & Glass** — 6 built-in themes:
+1. **Themes & Glass** — 6 built-in themes (with full light-theme contrast across all popovers), 6 accent swatches with luminance-aware foreground contrast, and an **Accent Border Glow** toggle (off by default for clean neutral borders):
    - `Obsidian Glass` (dark slate)
    - `Frosted Snow` (light theme)
    - `Win11 Mica Dark`
@@ -89,10 +91,10 @@ All changes apply live with zero restart required across **4 Settings tabs**:
    - `Unified Waybar` — Edge-to-edge Linux-style bar
    - `Dynamic Notch` — Tight centered macOS-style cluster
    - `Borderless Clear` — Zero pill background until hovered
-   - `Cyber Crisp` — Sharp corners with crisp accent borders
-3. **Modules & Order** — Toggle each module live:
+   - `Cyber Crisp` — Sharp corners with monospace font and optional accent border glow
+3. **Modules** — Toggle each module live:
    - Start Button, Date & Time Pill, Music & Media Pill, CPU & RAM Usage, Network Down Speed, Display Brightness, Volume & App Mixer, Wi-Fi Network, Battery, Recycle Bin
-4. **Apps & System** — Behavior toggles & **Run TopDeck on Windows Startup** (instant `ONLOGON` Task Scheduler launch)
+4. **Apps & System** — Behavior toggles (Auto-Hide, Fullscreen Hide, Hover Popovers, Click-Only Hardware Cards), **Low Battery Alert (`Off | 30% | 20%`)**, and **Run TopDeck on Windows Startup** (instant `ONLOGON` Task Scheduler launch)
 
 ---
 
@@ -132,10 +134,11 @@ Because TopDeck interfaces directly with native Windows APIs, it compiles and ru
 2. **Visual Studio C++ Build Tools** (required by the `windows` crate MSVC linker):
    - Install **Visual Studio** or **Visual Studio Build Tools** with the **"Desktop development with C++"** workload and the **Windows 10/11 SDK**.
 
-### Build from Source
+### Build from Source & Run Tests
 ```powershell
 git clone https://github.com/amanansari12/TopDeck.git
 cd TopDeck
+cargo test
 cargo build --release
 ```
 
@@ -170,7 +173,11 @@ TopDeck/
 ├── Cargo.lock                  # Reproducible dependency lockfile
 ├── build.rs                    # Compiles Windows icon, DPI manifest & version metadata
 ├── package.ps1                 # Builds dist\ installer & portable ZIP release artifacts
+├── README.md                   # Project overview, download links & usage guide
+├── RELEASE_NOTES.md            # Changelog & release notes for v1.2.0
 ├── .gitignore                  # Excludes /target/, /installer/target/, /dist/ & local clutter
+├── docs/
+│   └── SECURE_CONNECT_ARCHITECTURE.md  # Draft spec for standalone mobile companion app
 ├── img/                        # Showcase banners & preview graphics for GitHub / LinkedIn
 │   ├── topdeck-hero.png
 │   ├── topdeck-music-wifi.png

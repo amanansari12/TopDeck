@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use windows::core::{w, Interface, GUID, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -23,9 +23,11 @@ use windows::Win32::UI::Shell::{
     SHGetKnownFolderPath, ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowThreadProcessId, MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION,
-    MB_ICONQUESTION, MB_OK, MB_YESNO, SW_SHOWNORMAL,
+    FindWindowW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDYES, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, SW_SHOWNORMAL, WM_CLOSE,
 };
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const APP_BYTES: &[u8] = include_bytes!("../../target/release/topdeck.exe");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -124,26 +126,38 @@ fn set_reg_dword(hkey: HKEY, name: PCWSTR, value: u32) {
 }
 
 fn stop_running_topdeck() {
+    let mut exited_gracefully = false;
     unsafe {
         if let Ok(hwnd) = FindWindowW(w!("TopDeckMainWindow"), None) {
             if !hwnd.0.is_null() {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                if pid != 0 {
-                    if let Ok(proc_h) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
-                        let _ = TerminateProcess(proc_h, 0);
-                        let _ = WaitForSingleObject(proc_h, 2500);
-                        let _ = CloseHandle(proc_h);
+                let proc_h = if pid != 0 {
+                    OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid).ok()
+                } else {
+                    None
+                };
+                // Close gracefully first so TopDeck unregisters its AppBar and restores work area
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                if let Some(h) = proc_h {
+                    if WaitForSingleObject(h, 1500).0 == 0 {
+                        exited_gracefully = true;
+                    } else {
+                        let _ = TerminateProcess(h, 0);
+                        let _ = WaitForSingleObject(h, 2000);
                     }
+                    let _ = CloseHandle(h);
                 }
             }
         }
     }
-    let _ = Command::new("taskkill")
-        .args(["/IM", "topdeck.exe", "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    if !exited_gracefully {
+        let _ = Command::new("taskkill")
+            .args(["/IM", "topdeck.exe", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
 }
 
 fn register_uninstall_entry(dir: &Path, app_exe: &Path, uninstall_exe: &Path) {
@@ -163,7 +177,7 @@ fn register_uninstall_entry(dir: &Path, app_exe: &Path, uninstall_exe: &Path) {
     let size_kb = (APP_BYTES.len() / 1024).max(1) as u32;
 
     set_reg_sz(hkey, w!("DisplayName"), "TopDeck");
-    set_reg_sz(hkey, w!("DisplayVersion"), "1.1.0");
+    set_reg_sz(hkey, w!("DisplayVersion"), APP_VERSION);
     set_reg_sz(hkey, w!("Publisher"), "TopDeck");
     set_reg_sz(hkey, w!("InstallLocation"), &dir.to_string_lossy());
     set_reg_sz(hkey, w!("DisplayIcon"), &format!("{app_str},0"));
@@ -187,7 +201,7 @@ fn run_install() {
     };
 
     let prompt = format!(
-        "Install TopDeck v1.1.0?\n\n\
+        "Install TopDeck v{APP_VERSION}?\n\n\
          Install folder:\n{}\n\n\
          This setup will:\n\
          • Install TopDeck.exe\n\
@@ -229,8 +243,8 @@ fn run_install() {
 
     register_uninstall_entry(&dir, &app_exe, &uninstall_exe);
 
-    let done_msg = "TopDeck v1.1.0 was installed successfully!\n\nLaunch TopDeck now?";
-    if msg_box(done_msg, "TopDeck Setup", MB_YESNO.0 | MB_ICONINFORMATION.0) == IDYES.0 {
+    let done_msg = format!("TopDeck v{APP_VERSION} was installed successfully!\n\nLaunch TopDeck now?");
+    if msg_box(&done_msg, "TopDeck Setup", MB_YESNO.0 | MB_ICONINFORMATION.0) == IDYES.0 {
         let exe_w = to_wide(&app_exe.to_string_lossy());
         let dir_w = to_wide(&dir.to_string_lossy());
         unsafe {
@@ -293,13 +307,17 @@ fn run_uninstall() {
     if let Ok(dir) = install_dir() {
         let _ = std::fs::remove_file(dir.join("TopDeck.exe"));
         let uninstall_exe = dir.join("Uninstall.exe");
-        let self_cleanup = format!(
-            "ping -n 2 127.0.0.1 >nul & del /f /q \"{}\" & rmdir \"{}\"",
-            uninstall_exe.display(),
-            dir.display()
-        );
-        let _ = Command::new("cmd.exe")
-            .args(["/C", &self_cleanup])
+        let _ = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Sleep -Seconds 1; Remove-Item -LiteralPath $env:TOPDECK_UNINST -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $env:TOPDECK_DIR -Force -ErrorAction SilentlyContinue",
+            ])
+            .env("TOPDECK_UNINST", &uninstall_exe)
+            .env("TOPDECK_DIR", &dir)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }

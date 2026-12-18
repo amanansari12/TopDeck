@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use windows::core::{Interface, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, MAX_PATH};
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
@@ -36,7 +36,7 @@ fn exe_name_for_pid(pid: u32) -> Option<String> {
     }
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; MAX_PATH as usize];
+        let mut buf = [0u16; 1024];
         let mut size = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size)
             .is_ok();
@@ -171,11 +171,8 @@ pub fn set_mute(muted: bool) {
 
 pub fn set_app_volume_pct(exe_name: &str, pct: u32) {
     let clamped = pct.min(100) as f32 / 100.0;
-    let target_label = friendly_app_name(exe_name);
     for (sess_exe, _ctrl2, simple_vol, _active) in enum_audio_sessions() {
-        if sess_exe.eq_ignore_ascii_case(exe_name)
-            || friendly_app_name(&sess_exe).eq_ignore_ascii_case(&target_label)
-        {
+        if sess_exe.eq_ignore_ascii_case(exe_name) {
             unsafe {
                 let _ = simple_vol.SetMasterVolume(clamped, std::ptr::null());
                 if pct > 0 {
@@ -187,11 +184,8 @@ pub fn set_app_volume_pct(exe_name: &str, pct: u32) {
 }
 
 pub fn set_app_mute(exe_name: &str, muted: bool) {
-    let target_label = friendly_app_name(exe_name);
     for (sess_exe, _ctrl2, simple_vol, _active) in enum_audio_sessions() {
-        if sess_exe.eq_ignore_ascii_case(exe_name)
-            || friendly_app_name(&sess_exe).eq_ignore_ascii_case(&target_label)
-        {
+        if sess_exe.eq_ignore_ascii_case(exe_name) {
             unsafe {
                 let _ = simple_vol.SetMute(muted, std::ptr::null());
             }

@@ -3,12 +3,21 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+use windows::core::{w, PCWSTR};
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
 };
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_VALUE_TYPE,
+};
+
+const NIGHT_LIGHT_STATE_KEY: PCWSTR = w!(
+    r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate"
+);
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -158,5 +167,158 @@ pub fn set_brightness(pct: u32) {
     if let Ok(mut guard) = lock.lock() {
         *guard = Some(clamped);
         cvar.notify_one();
+    }
+}
+
+fn is_night_light_on_blob(bytes: &[u8]) -> bool {
+    bytes.len() > 24 && bytes[18] == 0x15 && bytes[23] == 0x10 && bytes[24] == 0x00
+}
+
+fn toggle_night_light_blob(bytes: &[u8], enable: bool) -> Option<Vec<u8>> {
+    if bytes.len() <= 22 {
+        return None;
+    }
+    let currently_on = is_night_light_on_blob(bytes);
+    if currently_on == enable {
+        return None;
+    }
+    let marker = bytes[18];
+    if marker != 0x13 && marker != 0x15 {
+        return None;
+    }
+    let mut out = bytes.to_vec();
+    if enable {
+        out[18] = 0x15;
+        if out.len() >= 23 {
+            out.insert(23, 0x10);
+            out.insert(24, 0x00);
+        }
+    } else {
+        out[18] = 0x13;
+        if out.len() > 24 && out[23] == 0x10 && out[24] == 0x00 {
+            out.drain(23..25);
+        }
+    }
+    // Bump CloudStore sequence counter so Windows applies the update immediately
+    for b in &mut out[10..15] {
+        if *b != 0xFF {
+            *b = b.wrapping_add(1);
+            break;
+        }
+    }
+    Some(out)
+}
+
+fn read_night_light_blob(hkey: HKEY) -> Option<Vec<u8>> {
+    unsafe {
+        let mut reg_type = REG_VALUE_TYPE(0);
+        let mut size = 0u32;
+        if RegQueryValueExW(
+            hkey,
+            w!("Data"),
+            None,
+            Some(&mut reg_type),
+            None,
+            Some(&mut size),
+        )
+        .0 != 0
+            || reg_type != REG_BINARY
+            || size == 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if RegQueryValueExW(
+            hkey,
+            w!("Data"),
+            None,
+            Some(&mut reg_type),
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+        .0 != 0
+        {
+            return None;
+        }
+        buf.truncate(size as usize);
+        Some(buf)
+    }
+}
+
+pub fn read_night_light() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            NIGHT_LIGHT_STATE_KEY,
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+        .0 != 0
+        {
+            return false;
+        }
+        let on = read_night_light_blob(hkey)
+            .map(|b| is_night_light_on_blob(&b))
+            .unwrap_or(false);
+        let _ = RegCloseKey(hkey);
+        on
+    }
+}
+
+pub fn set_night_light(enabled: bool) -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            NIGHT_LIGHT_STATE_KEY,
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .0 != 0
+        {
+            return false;
+        }
+        let ok = if let Some(cur) = read_night_light_blob(hkey) {
+            if let Some(updated) = toggle_night_light_blob(&cur, enabled) {
+                RegSetValueExW(hkey, w!("Data"), 0, REG_BINARY, Some(&updated)).0 == 0
+            } else {
+                is_night_light_on_blob(&cur) == enabled
+            }
+        } else {
+            false
+        };
+        let _ = RegCloseKey(hkey);
+        ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn night_light_blob_toggle_roundtrip() {
+        let mut off = vec![0u8; 41];
+        off[10] = 0x05;
+        off[18] = 0x13;
+
+        assert!(!is_night_light_on_blob(&off));
+        assert!(toggle_night_light_blob(&off, false).is_none());
+
+        let on = toggle_night_light_blob(&off, true).expect("should turn on");
+        assert_eq!(on.len(), 43);
+        assert_eq!(on[10], 0x06);
+        assert_eq!(on[18], 0x15);
+        assert_eq!(&on[23..25], &[0x10, 0x00]);
+        assert!(is_night_light_on_blob(&on));
+
+        let off_again = toggle_night_light_blob(&on, false).expect("should turn off");
+        assert_eq!(off_again.len(), 41);
+        assert_eq!(off_again[10], 0x07);
+        assert_eq!(off_again[18], 0x13);
+        assert!(!is_night_light_on_blob(&off_again));
     }
 }

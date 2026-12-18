@@ -1,5 +1,5 @@
 use crate::state::{
-    AppState, BarPosition, BarStyle, HoverZone, MediaPlaybackState, MediaSource, RectF,
+    AppState, BarPosition, BarStyle, HoverZone, MediaPlaybackState, RectF,
 };
 use crate::ui::canvas::{rgb_a, rgba, rgba_t, LayeredCanvas, TextAlign};
 
@@ -8,7 +8,6 @@ pub const HIDDEN_STRIP_DIP: f32 = 6.0;
 
 pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) {
     state.bar_hitboxes.clear();
-    state.bar_island_rects.clear();
 
     let theme = state.settings.resolve_theme();
     let mods = &state.settings.modules;
@@ -48,15 +47,6 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
             1.5,
             rgb_a(theme.muted_rgb, 0.55),
         );
-        state.bar_island_rects.push((
-            RectF {
-                x: sensor_x,
-                y: 0.0,
-                w: sensor_w,
-                h: HIDDEN_STRIP_DIP,
-            },
-            3.0,
-        ));
         return;
     }
 
@@ -71,7 +61,13 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
 
     // Precompute widths & positions
     let date_w = if mods.date {
-        if is_notch { 116.0 } else { 126.0 }
+        if theme.is_cyber {
+            152.0
+        } else if is_notch {
+            118.0
+        } else {
+            130.0
+        }
     } else {
         0.0
     };
@@ -81,6 +77,8 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         0.0
     } else if is_idle {
         26.0
+    } else if theme.is_cyber {
+        if is_notch { 162.0 } else { 192.0 }
     } else if is_notch {
         150.0
     } else {
@@ -88,10 +86,6 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
     };
     let info_gap = if mods.date && mods.music { 6.0 } else { 0.0 };
     let left_w = date_w + info_gap + music_w;
-
-    let tabs_count = state.open_tabs.len() as f32;
-    let center_w = 9.0 + tabs_count * 24.0 + 26.0 + 96.0;
-    let start_block = if mods.start { 32.0 } else { 0.0 };
 
     let show_net_bar = mods.stats && mods.net && !is_notch;
     let sys_w = if !mods.stats {
@@ -101,37 +95,58 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
     } else {
         90.0
     };
+    let show_bat = mods.bat && state.battery.has_battery;
     let bright_w = if mods.bright { 50.0 } else { 0.0 };
     let vol_w = if mods.vol { 50.0 } else { 0.0 };
     let wifi_w = if mods.wifi { 84.0 } else { 0.0 };
-    let bat_w = if mods.bat { 52.0 } else { 0.0 };
+    let bat_w = if show_bat { 52.0 } else { 0.0 };
     let trash_w = if mods.bin { 24.0 } else { 0.0 };
     let gear_w = 24.0;
     let pin_w = 24.0;
     let sys_gap = if mods.stats { 2.0 } else { 0.0 };
-    let bat_gap = if mods.bat { 2.0 } else { 0.0 };
+    let bat_gap = if show_bat { 2.0 } else { 0.0 };
     let right_w =
         sys_w + sys_gap + bright_w + vol_w + wifi_w + bat_w + bat_gap + trash_w + gear_w + pin_w + 12.0;
 
+    let start_block = if mods.start { 32.0 } else { 0.0 };
+    let side_gap = if is_notch && !is_unified { 6.0 } else { 8.0 };
+    let left_block = if left_w > 0.0 { left_w + side_gap } else { 0.0 };
+    let active_app_name = state
+        .active_tab()
+        .map(|t| t.name.as_str())
+        .unwrap_or("Desktop");
+    let app_name_display = truncate_str(active_app_name, 18);
+    let name_slot_w = ((app_name_display.chars().count() as f32) * 6.6 + 8.0).clamp(62.0, 128.0);
+    let fixed_center_w = 9.0 + 26.0 + 20.0 + name_slot_w + 10.0;
+    let avail_for_center = (width_dip - 20.0 - left_block - start_block - side_gap - right_w).max(fixed_center_w);
+    let max_tabs_fit = ((avail_for_center - fixed_center_w) / 24.0).floor().max(1.0) as usize;
+    let visible_tabs_count = state.open_tabs.len().min(max_tabs_fit);
+    let center_w = fixed_center_w + visible_tabs_count as f32 * 24.0;
+
+    // Keep the center island's right edge anchored so new apps & longer names grow toward the left
+    let base_center_w = 229.0;
     let (left_x, center_x, right_x) = if !is_notch || is_unified {
         let lx = 10.0;
-        let rx = width_dip - 10.0 - right_w;
+        let rx = (width_dip - 10.0 - right_w).max(10.0);
         let min_cx = if left_w > 0.0 {
             lx + left_w + 8.0 + start_block
         } else {
             10.0 + start_block
         };
         let max_cx = (rx - center_w - 8.0).max(min_cx);
-        let cx = ((width_dip - center_w) * 0.5).clamp(min_cx, max_cx);
+        let anchor_right = ((width_dip + base_center_w) * 0.5).min(rx - 8.0);
+        let cx = (anchor_right - center_w).clamp(min_cx, max_cx);
         (lx, cx, rx)
     } else {
         let notch_gap = 6.0;
-        let left_block = if left_w > 0.0 { left_w + notch_gap } else { 0.0 };
+        let base_notch_w = left_block + start_block + base_center_w + notch_gap + right_w;
         let notch_w = left_block + start_block + center_w + notch_gap + right_w;
-        let start_x = ((width_dip - notch_w) * 0.5).max(10.0);
+        let max_start = (width_dip - 10.0 - notch_w).max(10.0);
+        let anchor_notch_right = ((width_dip + base_notch_w) * 0.5).min(width_dip - 10.0);
+        let start_x = (anchor_notch_right - notch_w).clamp(10.0, max_start);
         let lx = start_x;
         let cx = lx + left_block + start_block;
-        let rx = cx + center_w + notch_gap;
+        let rx = (cx + center_w + notch_gap).min((width_dip - 10.0 - right_w).max(10.0));
         (lx, cx, rx)
     };
 
@@ -158,15 +173,6 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
             1.0,
             rgba_t(theme.border_rgba),
         );
-        state.bar_island_rects.push((
-            RectF {
-                x: 0.0,
-                y: 0.0,
-                w: width_dip,
-                h: BAR_HEIGHT_DIP,
-            },
-            0.0,
-        ));
     }
 
     // -------------------------------------------------------------------------
@@ -197,20 +203,18 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
             canvas.stroke_round_rect(cur_left, pill_y, date_w, pill_h, pill_r, 1.0, accent_col);
         }
         let dt_label = format!("{} • {}", state.time_str, state.date_str);
+        let dt_pad = if theme.is_cyber { 8.0 } else { 6.0 };
         canvas.draw_text(
             &dt_label,
-            cur_left + 6.0,
+            cur_left + dt_pad,
             pill_y,
-            date_w - 12.0,
+            date_w - dt_pad * 2.0,
             pill_h,
             fmt_main,
             TextAlign::Center,
             text_col,
         );
-        state.bar_hitboxes.push((date_rect.clone(), HoverZone::DateTimePill));
-        if !is_unified {
-            state.bar_island_rects.push((date_rect, pill_r));
-        }
+        state.bar_hitboxes.push((date_rect, HoverZone::DateTimePill));
         cur_left += date_w + info_gap;
     }
 
@@ -235,23 +239,29 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
             );
         }
         if music_hover && !is_unified && !is_minimal {
-            canvas.stroke_round_rect(cur_left, pill_y, music_w, pill_h, pill_r, 1.0, accent2_col);
+            canvas.stroke_round_rect(cur_left, pill_y, music_w, pill_h, pill_r, 1.0, accent_col);
         }
 
         if is_idle {
             canvas.fill_circle(cur_left + 13.0, cy, 9.0, rgba_t(theme.inner_chip_rgba));
             draw_music_note(canvas, cur_left + 13.0, cy, muted_col);
         } else {
-            let is_spotify = state.media.source == MediaSource::Spotify;
             let badge_col = if is_paused {
                 rgba(100, 116, 139, 0.55)
-            } else if is_spotify {
-                accent2_col
             } else {
                 accent_col
             };
             canvas.fill_circle(cur_left + 13.0, cy, 9.0, badge_col);
-            draw_music_note(canvas, cur_left + 13.0, cy, rgba(255, 255, 255, 0.96));
+            draw_music_note(
+                canvas,
+                cur_left + 13.0,
+                cy,
+                if is_paused {
+                    rgba(255, 255, 255, 0.96)
+                } else {
+                    rgb_a(theme.dark_on_accent, 1.0)
+                },
+            );
 
             let title_w = music_w - 56.0;
             let max_chars: usize = if is_notch { 14 } else { 19 };
@@ -276,8 +286,6 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
 
             let eq_col = if is_paused {
                 muted_col
-            } else if is_spotify {
-                accent2_col
             } else {
                 accent_col
             };
@@ -300,35 +308,23 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
             }
         }
         if !is_idle {
-            state.bar_hitboxes.push((music_rect.clone(), HoverZone::MusicPill));
-        }
-        if !is_unified {
-            state.bar_island_rects.push((music_rect, pill_r));
+            state.bar_hitboxes.push((music_rect, HoverZone::MusicPill));
         }
     }
 
     // -------------------------------------------------------------------------
     // 2. CENTER ISLAND: App Icons Dock + Inline '+' + Active App Name
     // -------------------------------------------------------------------------
-    state.launcher_rect = RectF {
-        x: 0.0,
-        y: 0.0,
-        w: 0.0,
-        h: 0.0,
-    };
     let center_rect = RectF {
         x: center_x,
         y: pill_y,
         w: center_w,
         h: pill_h,
     };
-    state.tabs_group_rect = center_rect.clone();
+    state.tabs_group_rect = center_rect;
 
     if !is_unified && !is_minimal {
         canvas.draw_glass_surface(center_x, pill_y, center_w, pill_h, pill_r, &theme, false);
-    }
-    if !is_unified {
-        state.bar_island_rects.push((center_rect, pill_r));
     }
 
     // Separate Start Button pill just left of Middle Island
@@ -344,16 +340,17 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         if !is_unified && !is_minimal {
             canvas.draw_glass_surface(sx, pill_y, start_w, pill_h, pill_r, &theme, false);
         }
-        if !is_unified {
-            state.bar_island_rects.push((start_rect.clone(), pill_r));
-        }
         let scx = sx + start_w * 0.5;
         let start_hover = state.hover_zone == HoverZone::StartBtn;
         if start_hover {
             canvas.fill_circle(scx, cy, 10.2, hover_col);
             canvas.stroke_circle(scx, cy, 10.2, 1.0, rgb_a(theme.accent_rgb, 0.72));
         }
-        let s_col = if start_hover { accent_col } else { text_col };
+        let s_col = if start_hover {
+            accent_col
+        } else {
+            rgb_a(theme.accent_rgb, 0.92)
+        };
         let sz = if start_hover { 4.8 } else { 4.2 };
         let gap = 1.4;
         let x0 = scx - sz - gap * 0.5;
@@ -367,7 +364,7 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
     }
 
     let mut cur_x = center_x + 9.0;
-    for tab in &state.open_tabs {
+    for tab in state.open_tabs.iter().take(visible_tabs_count) {
         let r = RectF {
             x: cur_x,
             y: pill_y + 2.0,
@@ -416,7 +413,12 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
             let gx = icx + dot_off;
             let gy = cy + dot_off;
             canvas.fill_circle(gx, gy, 2.6, dot_ring_bg);
-            canvas.fill_circle(gx, gy, 1.8, accent2_col);
+            canvas.fill_circle(
+                gx,
+                gy,
+                1.8,
+                if active { accent_col } else { accent2_col },
+            );
         }
 
         state.bar_hitboxes.push((r, HoverZone::AppTab(tab.id)));
@@ -472,19 +474,15 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         cur_x + 13.0,
         cy,
         2.3,
-        if active_open { accent2_col } else { muted_col },
+        if active_open { accent_col } else { muted_col },
     );
-    let app_name = state
-        .active_tab()
-        .map(|t| t.name.as_str())
-        .unwrap_or("Desktop");
     canvas.draw_text(
-        &truncate_str(app_name, 12),
+        &app_name_display,
         cur_x + 20.0,
         pill_y,
-        66.0,
+        name_slot_w,
         pill_h,
-        fmt_main,
+        &canvas.fmt_bar,
         TextAlign::Left,
         text_col,
     );
@@ -492,17 +490,8 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
     // -------------------------------------------------------------------------
     // 3. RIGHT ISLAND: SysStats | Brightness | Volume | Wi-Fi | Battery | Bin | Gear | Pin
     // -------------------------------------------------------------------------
-    let right_rect = RectF {
-        x: right_x,
-        y: pill_y,
-        w: right_w,
-        h: pill_h,
-    };
     if !is_unified && !is_minimal {
         canvas.draw_glass_surface(right_x, pill_y, right_w, pill_h, pill_r, &theme, false);
-    }
-    if !is_unified {
-        state.bar_island_rects.push((right_rect, pill_r));
     }
 
     let mut rx = right_x + 6.0;
@@ -674,15 +663,60 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         rx += wifi_w;
     }
 
-    if mods.bat {
+    if show_bat {
+        let bat_rect = RectF {
+            x: rx,
+            y: pill_y + 2.0,
+            w: bat_w,
+            h: 22.0,
+        };
         let bat_col = if state.battery.percent <= 20 && !state.battery.charging {
             rgba(251, 113, 133, 1.0)
+        } else if state.battery.percent <= 35 && !state.battery.charging {
+            if theme.is_light {
+                rgba(217, 119, 6, 1.0)
+            } else {
+                rgba(251, 191, 36, 1.0)
+            }
         } else if theme.is_light {
             rgba(22, 163, 74, 1.0)
         } else {
             rgba(163, 230, 53, 0.96)
         };
-        draw_battery_icon(canvas, rx + 6.0, cy - 4.0, state.battery.percent, bat_col);
+        if state.open_popover == Some(crate::state::PopoverKind::BatteryAlert) {
+            let warn_rgb = if state.battery.percent <= 20 {
+                (251, 113, 133)
+            } else {
+                (251, 191, 36)
+            };
+            canvas.fill_round_rect(
+                bat_rect.x - 1.0,
+                bat_rect.y,
+                bat_rect.w + 2.0,
+                bat_rect.h,
+                hover_r,
+                rgb_a(warn_rgb, 0.18),
+            );
+            canvas.stroke_round_rect(
+                bat_rect.x - 1.0,
+                bat_rect.y,
+                bat_rect.w + 2.0,
+                bat_rect.h,
+                hover_r,
+                1.0,
+                rgb_a(warn_rgb, 0.62),
+            );
+        }
+        draw_battery_icon(
+            canvas,
+            rx + 6.0,
+            cy - 4.0,
+            state.battery.percent,
+            state.battery.charging,
+            bat_col,
+            text_col,
+            dot_ring_bg,
+        );
         canvas.draw_text(
             &format!("{}%", state.battery.percent),
             rx + 24.0,
@@ -693,6 +727,7 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
             TextAlign::Left,
             text_col,
         );
+        state.bar_hitboxes.push((bat_rect, HoverZone::BatteryPill));
         rx += bat_w + 2.0;
     }
 
@@ -892,12 +927,26 @@ fn draw_battery_icon(
     x: f32,
     y: f32,
     pct: u8,
+    charging: bool,
     color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    plug_color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    bg_cutout: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
 ) {
     canvas.stroke_round_rect(x, y, 13.0, 8.0, 1.8, 1.3, color);
     canvas.fill_round_rect(x + 13.4, y + 2.2, 1.6, 3.6, 0.7, color);
     let fill_w = ((pct as f32 / 100.0) * 9.5).max(1.5);
     canvas.fill_round_rect(x + 1.8, y + 1.8, fill_w, 4.4, 0.8, color);
+    if charging {
+        // Subtle cutout halo + Windows taskbar-style AC plug overlay on the left edge
+        canvas.fill_round_rect(x - 1.4, y - 1.2, 6.6, 10.0, 1.6, bg_cutout);
+        // Two prongs pointing up
+        canvas.draw_line(x + 0.6, y - 0.8, x + 0.6, y + 1.6, 1.15, plug_color);
+        canvas.draw_line(x + 3.2, y - 0.8, x + 3.2, y + 1.6, 1.15, plug_color);
+        // Plug body
+        canvas.fill_round_rect(x - 0.2, y + 1.5, 4.2, 3.7, 1.2, plug_color);
+        // Cord stem pointing down
+        canvas.draw_line(x + 1.9, y + 5.2, x + 1.9, y + 7.7, 1.2, plug_color);
+    }
 }
 
 fn draw_recycle_bin_icon(
@@ -939,5 +988,27 @@ pub fn truncate_str(s: &str, max_chars: usize) -> String {
     } else {
         let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         format!("{}…", head)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_str_handles_ascii_and_unicode() {
+        assert_eq!(truncate_str("TopDeck", 10), "TopDeck");
+        assert_eq!(truncate_str("TopDeck", 7), "TopDeck");
+        assert_eq!(truncate_str("TopDeck Taskbar", 8), "TopDeck…");
+        assert_eq!(truncate_str("café latte", 5), "café…");
+        assert_eq!(truncate_str("abc", 0), "…");
+    }
+
+    #[test]
+    fn format_net_short_scales_units() {
+        assert_eq!(format_net_short(0), "0B");
+        assert_eq!(format_net_short(999), "999B");
+        assert_eq!(format_net_short(1024), "1K");
+        assert_eq!(format_net_short(1_572_864), "1.5M");
     }
 }

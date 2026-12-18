@@ -253,6 +253,7 @@ pub enum BehaviorToggle {
     HoverMusic,
     ClickControls,
     Startup,
+    BorderGlow,
 }
 
 #[derive(Clone, Debug)]
@@ -293,6 +294,8 @@ pub struct BehaviorSettings {
     pub hover_music: bool,
     pub click_controls: bool,
     pub startup: bool,
+    pub border_glow: bool,
+    pub battery_alert_pct: u8, // 0 = Off, 20 = <20%, 30 = <30%
 }
 
 impl Default for BehaviorSettings {
@@ -303,6 +306,8 @@ impl Default for BehaviorSettings {
             hover_music: true,
             click_controls: true,
             startup: false,
+            border_glow: false,
+            battery_alert_pct: 20,
         }
     }
 }
@@ -351,6 +356,7 @@ pub struct ResolvedTheme {
     pub dark_on_accent: (u8, u8, u8),
     pub is_light: bool,
     pub is_cyber: bool,
+    pub border_glow: bool,
     pub radius: f32,
     pub card_radius: f32,
 }
@@ -364,10 +370,20 @@ impl AppSettings {
         let is_cyber = self.style == BarStyle::Cyber;
         let radius = self.radius_px.clamp(4, 16) as f32;
         let card_radius = (radius + 9.0).clamp(12.0, 26.0);
-        let border_rgba = if is_cyber {
+        let border_glow = self.behavior.border_glow;
+        let border_rgba = if is_cyber && border_glow {
             (self.accent_rgb.0, self.accent_rgb.1, self.accent_rgb.2, 0.45)
         } else {
             spec.border_rgba
+        };
+        let dark_on_accent = if (0.299 * self.accent_rgb.0 as f32
+            + 0.587 * self.accent_rgb.1 as f32
+            + 0.114 * self.accent_rgb.2 as f32)
+            < 135.0
+        {
+            (248, 250, 252)
+        } else {
+            (6, 19, 31)
         };
         let specular_rgba = if spec.is_light {
             (255, 255, 255, 0.85)
@@ -403,9 +419,10 @@ impl AppSettings {
             track_rgba,
             accent_rgb: self.accent_rgb,
             accent2_rgb: spec.accent2_rgb,
-            dark_on_accent: (6, 19, 31),
+            dark_on_accent,
             is_light: spec.is_light,
             is_cyber,
+            border_glow,
             radius,
             card_radius,
         }
@@ -522,7 +539,6 @@ pub struct AppAudioSession {
 pub struct AudioInfo {
     pub volume_pct: u32,
     pub muted: bool,
-    pub device_name: String,
     pub sessions: Vec<AppAudioSession>,
 }
 
@@ -531,7 +547,6 @@ impl Default for AudioInfo {
         Self {
             volume_pct: 50,
             muted: false,
-            device_name: "Default Output".to_string(),
             sessions: Vec::new(),
         }
     }
@@ -541,7 +556,6 @@ impl Default for AudioInfo {
 pub struct BrightnessInfo {
     pub level_pct: u32,
     pub night_light: bool,
-    pub supported: bool,
 }
 
 impl Default for BrightnessInfo {
@@ -549,7 +563,6 @@ impl Default for BrightnessInfo {
         Self {
             level_pct: 80,
             night_light: false,
-            supported: true,
         }
     }
 }
@@ -636,6 +649,7 @@ pub enum PopoverKind {
     Volume,
     Wifi,
     Battery,
+    BatteryAlert,
     SystemStats,
     RecycleBin,
     AddTab,
@@ -682,6 +696,23 @@ pub struct HitAction {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AddTabFilter {
+    All,
+    Pinned,
+    Open,
+}
+
+#[derive(Clone, Debug)]
+pub struct InstalledAppEntry {
+    pub name: String,
+    pub exe_name: String,
+    pub launch_cmd: String,
+    pub source: &'static str,
+    pub icon: AppIconKind,
+    pub accent_rgb: (u8, u8, u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PopoverAction {
     SourceSpotify,
     SourceSystem,
@@ -709,6 +740,11 @@ pub enum PopoverAction {
     OpenRecycleBin,
     EmptyRecycleBin,
     TogglePinTab(u32),
+    PinInstalledApp(usize),
+    AddTabFilterSelect(AddTabFilter),
+    FocusAddTabSearch,
+    ClearAddTabSearch,
+    BrowseCustomApp,
     FocusOrLaunchApp(u32),
     CloseApp(u32),
     CalendarPrevMonth,
@@ -722,6 +758,7 @@ pub enum PopoverAction {
     SettingsRadiusSlider,
     SettingsToggleModule(ModuleToggle),
     SettingsToggleBehavior(BehaviorToggle),
+    SettingsPickBatteryAlert(u8),
     SettingsResetDefaults,
     SettingsClose,
 }
@@ -731,13 +768,6 @@ pub struct AppState {
     pub extra_catalog: Vec<AppTab>,
     pub active_tab_id: u32,
     pub next_dynamic_id: u32,
-
-    // 4-dotted icon drawer behavior (both click & hover compatible)
-    pub tabs_pinned_open: bool,
-    pub tabs_hover_open: bool,
-    pub suppress_tabs_hover: bool,
-    pub suppress_bin_hover: bool,
-    pub tabs_leave_deadline: Option<Instant>,
 
     // Bar visibility mode: Pinned (AppBar reserves space) vs Auto-Hide (full screen for apps)
     pub bar_pinned: bool,
@@ -749,10 +779,14 @@ pub struct AppState {
     pub open_popover: Option<PopoverKind>,
     pub pinned_popover: Option<PopoverKind>,
     pub popover_leave_deadline: Option<Instant>,
+    pub bat_alert_armed: bool,
+    pub bat_alert_started_at: Option<Instant>,
+    pub bat_alert_deadline: Option<Instant>,
     pub cursor_in_popover: bool,
     pub cursor_in_bar: bool,
     pub thumb_active: bool,
     pub hover_zone: HoverZone,
+    pub suppress_bin_hover: bool,
 
     // Live Wi-Fi popover interactive state
     pub wifi_expanded_ssid: Option<String>,
@@ -764,6 +798,16 @@ pub struct AppState {
     pub wifi_scanning: bool,
     pub wifi_connecting_ssid: Option<String>,
     pub wifi_scroll_y: f32,
+
+    // Pin & Launch Apps popover interactive state
+    pub add_tab_search: String,
+    pub add_tab_search_focused: bool,
+    pub add_tab_filter: AddTabFilter,
+    pub add_tab_scroll_y: f32,
+    pub installed_apps: Vec<InstalledAppEntry>,
+    pub installed_apps_loaded: bool,
+    pub picking_custom_app: bool,
+    pub caret_visible: bool,
 
     // Live hardware/system state
     pub media: MediaInfo,
@@ -798,8 +842,6 @@ pub struct AppState {
 
     // Dynamic UI hitboxes computed during render
     pub bar_hitboxes: Vec<(RectF, HoverZone)>,
-    pub bar_island_rects: Vec<(RectF, f32)>,
-    pub launcher_rect: RectF,
     pub tabs_group_rect: RectF,
     pub popover_actions: Vec<HitAction>,
     pub eq_phase: f32,
@@ -873,7 +915,7 @@ impl AppState {
                 launch_args: String::new(),
                 icon: AppIconKind::Terminal,
                 accent_rgb: (34, 211, 238),
-                pinned: true,
+                pinned: false,
                 is_open: false,
                 hwnd: None,
                 window_title: String::new(),
@@ -887,7 +929,7 @@ impl AppState {
                 launch_args: String::new(),
                 icon: AppIconKind::Spotify,
                 accent_rgb: (30, 215, 96),
-                pinned: true,
+                pinned: false,
                 is_open: false,
                 hwnd: None,
                 window_title: String::new(),
@@ -901,7 +943,7 @@ impl AppState {
                 launch_args: String::new(),
                 icon: AppIconKind::Notes,
                 accent_rgb: (251, 113, 133),
-                pinned: true,
+                pinned: false,
                 is_open: false,
                 hwnd: None,
                 window_title: String::new(),
@@ -913,11 +955,7 @@ impl AppState {
             extra_catalog,
             active_tab_id: 1,
             next_dynamic_id: 100,
-            tabs_pinned_open: true,
-            tabs_hover_open: false,
-            suppress_tabs_hover: false,
             suppress_bin_hover: false,
-            tabs_leave_deadline: None,
             bar_pinned: true,
             bar_hidden: false,
             bar_hide_deadline: None,
@@ -925,6 +963,9 @@ impl AppState {
             open_popover: None,
             pinned_popover: None,
             popover_leave_deadline: None,
+            bat_alert_armed: true,
+            bat_alert_started_at: None,
+            bat_alert_deadline: None,
             cursor_in_popover: false,
             cursor_in_bar: false,
             thumb_active: false,
@@ -938,6 +979,14 @@ impl AppState {
             wifi_scanning: false,
             wifi_connecting_ssid: None,
             wifi_scroll_y: 0.0,
+            add_tab_search: String::new(),
+            add_tab_search_focused: false,
+            add_tab_filter: AddTabFilter::All,
+            add_tab_scroll_y: 0.0,
+            installed_apps: Vec::new(),
+            installed_apps_loaded: false,
+            picking_custom_app: false,
+            caret_visible: true,
             media: MediaInfo::default(),
             audio: AudioInfo::default(),
             brightness: BrightnessInfo::default(),
@@ -962,8 +1011,6 @@ impl AppState {
             settings_actions: Vec::new(),
             dragging_settings_radius: false,
             bar_hitboxes: Vec::new(),
-            bar_island_rects: Vec::new(),
-            launcher_rect: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
             tabs_group_rect: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
             popover_actions: Vec::new(),
             eq_phase: 0.0,
@@ -992,85 +1039,20 @@ impl AppState {
         let Ok(raw) = raw else {
             return;
         };
-        for line in raw.lines() {
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            let v = v.trim();
-            let b = v == "1" || v.eq_ignore_ascii_case("true");
-            match k.trim() {
-                "theme" => self.settings.theme = ThemeId::from_str(v),
-                "style" => self.settings.style = BarStyle::from_str(v),
-                "position" => self.settings.position = BarPosition::from_str(v),
-                "radius" => {
-                    if let Ok(n) = v.parse::<u32>() {
-                        self.settings.radius_px = n.clamp(4, 16);
-                    }
-                }
-                "accent" => {
-                    let parts: Vec<u8> =
-                        v.split(',').filter_map(|p| p.trim().parse::<u8>().ok()).collect();
-                    if parts.len() == 3 {
-                        self.settings.accent_rgb = (parts[0], parts[1], parts[2]);
-                    }
-                }
-                "mod_start" => self.settings.modules.start = b,
-                "mod_date" => self.settings.modules.date = b,
-                "mod_music" => self.settings.modules.music = b,
-                "mod_stats" => self.settings.modules.stats = b,
-                "mod_net" => self.settings.modules.net = b,
-                "mod_bright" => self.settings.modules.bright = b,
-                "mod_vol" => self.settings.modules.vol = b,
-                "mod_wifi" => self.settings.modules.wifi = b,
-                "mod_bat" => self.settings.modules.bat = b,
-                "mod_bin" => self.settings.modules.bin = b,
-                "beh_autohide" => self.settings.behavior.auto_hide = b,
-                "beh_fullscreen" => self.settings.behavior.fullscreen_hide = b,
-                "beh_hover_music" => self.settings.behavior.hover_music = b,
-                "beh_click_ctrl" => self.settings.behavior.click_controls = b,
-                "beh_startup" => self.settings.behavior.startup = b,
-                _ => {}
-            }
-        }
+        apply_settings_str(&mut self.settings, &raw);
     }
 
     pub fn save_settings(&self) {
+        if cfg!(test) {
+            return;
+        }
         let Some(path) = Self::settings_path() else {
             return;
         };
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let s = &self.settings;
-        let out = format!(
-            "theme={}\nstyle={}\nposition={}\nradius={}\naccent={},{},{}\n\
-             mod_start={}\nmod_date={}\nmod_music={}\nmod_stats={}\nmod_net={}\nmod_bright={}\n\
-             mod_vol={}\nmod_wifi={}\nmod_bat={}\nmod_bin={}\n\
-             beh_autohide={}\nbeh_fullscreen={}\nbeh_hover_music={}\nbeh_click_ctrl={}\nbeh_startup={}\n",
-            s.theme.id_str(),
-            s.style.id_str(),
-            s.position.id_str(),
-            s.radius_px,
-            s.accent_rgb.0,
-            s.accent_rgb.1,
-            s.accent_rgb.2,
-            s.modules.start as u8,
-            s.modules.date as u8,
-            s.modules.music as u8,
-            s.modules.stats as u8,
-            s.modules.net as u8,
-            s.modules.bright as u8,
-            s.modules.vol as u8,
-            s.modules.wifi as u8,
-            s.modules.bat as u8,
-            s.modules.bin as u8,
-            s.behavior.auto_hide as u8,
-            s.behavior.fullscreen_hide as u8,
-            s.behavior.hover_music as u8,
-            s.behavior.click_controls as u8,
-            s.behavior.startup as u8,
-        );
-        let _ = std::fs::write(path, out);
+        let _ = std::fs::write(path, format_settings_str(&self.settings));
     }
 
     pub fn active_tab(&self) -> Option<&AppTab> {
@@ -1115,27 +1097,122 @@ impl AppState {
         }
     }
 
+    pub fn set_installed_apps(&mut self, raw: Vec<(String, String, String)>) {
+        self.installed_apps = raw
+            .into_iter()
+            .map(|(name, exe_name, launch_cmd)| {
+                let (icon, accent_rgb) = guess_icon_and_accent(&format!("{name} {exe_name}"));
+                InstalledAppEntry {
+                    name,
+                    exe_name,
+                    launch_cmd,
+                    source: "Start Menu",
+                    icon,
+                    accent_rgb,
+                }
+            })
+            .collect();
+        self.installed_apps_loaded = true;
+    }
+
+    pub fn pin_installed_app(&mut self, idx: usize) {
+        let Some(entry) = self.installed_apps.get(idx).cloned() else {
+            return;
+        };
+        if let Some(existing) = self.open_tabs.iter_mut().find(|t| {
+            t.launch_cmd.eq_ignore_ascii_case(&entry.launch_cmd)
+                || t.name.eq_ignore_ascii_case(&entry.name)
+        }) {
+            existing.pinned = !existing.pinned;
+            if !existing.pinned && !existing.is_open {
+                let id = existing.id;
+                self.open_tabs.retain(|t| t.id != id);
+            }
+            self.save_pins();
+            return;
+        }
+        let id = self.next_dynamic_id;
+        self.next_dynamic_id += 1;
+        self.open_tabs.push(AppTab {
+            id,
+            name: entry.name,
+            exe_name: entry.exe_name,
+            launch_cmd: entry.launch_cmd,
+            launch_args: String::new(),
+            icon: entry.icon,
+            accent_rgb: entry.accent_rgb,
+            pinned: true,
+            is_open: false,
+            hwnd: None,
+            window_title: String::new(),
+        });
+        self.save_pins();
+    }
+
+    pub fn pin_custom_path(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let file = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+        let lower = file.to_ascii_lowercase();
+        let name = if lower.ends_with(".lnk") || lower.ends_with(".exe") {
+            let stem = &file[..file.len() - 4];
+            let mut chars = stem.replace(['_', '-'], " ");
+            if let Some(first) = chars.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            chars
+        } else {
+            friendly_app_name(file)
+        };
+        let exe_name = if lower.ends_with(".lnk") {
+            format!("{}.exe", &file[..file.len() - 4])
+        } else {
+            file.to_string()
+        };
+        if let Some(existing) = self.open_tabs.iter_mut().find(|t| {
+            t.launch_cmd.eq_ignore_ascii_case(trimmed)
+                || (t.name.eq_ignore_ascii_case(&name) && t.exe_name.eq_ignore_ascii_case(&exe_name))
+        }) {
+            existing.pinned = true;
+            self.save_pins();
+            return;
+        }
+        let (icon, accent_rgb) = guess_icon_and_accent(&format!("{name} {exe_name}"));
+        let id = self.next_dynamic_id;
+        self.next_dynamic_id += 1;
+        self.open_tabs.push(AppTab {
+            id,
+            name,
+            exe_name,
+            launch_cmd: trimmed.to_string(),
+            launch_args: String::new(),
+            icon,
+            accent_rgb,
+            pinned: true,
+            is_open: false,
+            hwnd: None,
+            window_title: String::new(),
+        });
+        self.save_pins();
+    }
+
     fn pins_path() -> Option<std::path::PathBuf> {
         std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("topdeck").join("pins.tsv"))
     }
 
     pub fn save_pins(&self) {
+        if cfg!(test) {
+            return;
+        }
         let Some(path) = Self::pins_path() else {
             return;
         };
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let mut out = String::new();
-        for tab in self.open_tabs.iter().filter(|t| t.pinned) {
-            let clean_name = tab.name.replace(['\t', '\n', '\r'], " ");
-            let clean_cmd = tab.launch_cmd.replace(['\t', '\n', '\r'], " ");
-            out.push_str(&format!(
-                "{}\t{}\t{}\t{}\n",
-                clean_name, tab.exe_name, clean_cmd, tab.launch_args
-            ));
-        }
-        let _ = std::fs::write(path, out);
+        let _ = std::fs::write(path, format_pins_tsv(&self.open_tabs));
     }
 
     fn load_saved_pins(&mut self) {
@@ -1145,53 +1222,7 @@ impl AppState {
         let Ok(content) = std::fs::read_to_string(path) else {
             return;
         };
-        let mut loaded = Vec::new();
-        for line in content.lines() {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() < 3 {
-                continue;
-            }
-            let name = parts[0].trim();
-            let exe = parts[1].trim();
-            let mut cmd = parts[2].trim().to_string();
-            let exe_low = exe.to_ascii_lowercase();
-            let cmd_low = cmd.to_ascii_lowercase();
-            if exe_low.contains("whatsapp")
-                && (cmd == "whatsapp:"
-                    || cmd.starts_with("shell:AppsFolder\\5319275A")
-                    || cmd_low.contains("\\windowsapps\\"))
-            {
-                cmd = r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".to_string();
-            } else if exe_low == "spotify.exe"
-                && (cmd == "spotify:" || cmd_low.contains("\\windowsapps\\"))
-            {
-                cmd = r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".to_string();
-            } else if cmd_low.contains("\\windowsapps\\") {
-                cmd = safe_launch_cmd_for_window(exe, &cmd, "", name);
-            } else if exe.eq_ignore_ascii_case("Code.exe") && cmd == "code" {
-                cmd = "Code.exe".to_string();
-            }
-            let args = parts.get(3).map(|s| s.trim()).unwrap_or("");
-            if exe.is_empty() {
-                continue;
-            }
-            let (icon, accent_rgb) = guess_icon_and_accent(exe);
-            let id = self.next_dynamic_id;
-            self.next_dynamic_id += 1;
-            loaded.push(AppTab {
-                id,
-                name: name.to_string(),
-                exe_name: exe.to_string(),
-                launch_cmd: cmd,
-                launch_args: args.to_string(),
-                icon,
-                accent_rgb,
-                pinned: true,
-                is_open: false,
-                hwnd: None,
-                window_title: String::new(),
-            });
-        }
+        let loaded = parse_pins_tsv(&content, &mut self.next_dynamic_id);
         if !loaded.is_empty() {
             // Keep any preset items not already pinned in extra_catalog
             let mut all_presets = std::mem::take(&mut self.open_tabs);
@@ -1202,6 +1233,10 @@ impl AppState {
                     !loaded
                         .iter()
                         .any(|l| l.exe_name.eq_ignore_ascii_case(&p.exe_name))
+                })
+                .map(|mut p| {
+                    p.pinned = false;
+                    p
                 })
                 .collect();
             self.active_tab_id = loaded[0].id;
@@ -1457,15 +1492,170 @@ pub fn friendly_app_name(exe: &str) -> String {
         _ if low.contains("whatsapp") => return "WhatsApp".to_string(),
         _ => {}
     }
-    let stem = exe
-        .trim_end_matches(".exe")
-        .trim_end_matches(".EXE")
-        .replace(['_', '-'], " ");
+    let base = if exe.len() >= 4 && exe.as_bytes()[exe.len() - 4..].eq_ignore_ascii_case(b".exe") {
+        &exe[..exe.len() - 4]
+    } else {
+        exe
+    };
+    let stem = base.replace(['_', '-'], " ");
     let mut chars = stem.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => "App".to_string(),
     }
+}
+
+fn apply_settings_str(settings: &mut AppSettings, raw: &str) {
+    for line in raw.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim();
+        let b = v == "1" || v.eq_ignore_ascii_case("true");
+        match k.trim() {
+            "theme" => settings.theme = ThemeId::from_str(v),
+            "style" => settings.style = BarStyle::from_str(v),
+            "position" => settings.position = BarPosition::from_str(v),
+            "radius" => {
+                if let Ok(n) = v.parse::<u32>() {
+                    settings.radius_px = n.clamp(4, 16);
+                }
+            }
+            "accent" => {
+                let parts: Vec<u8> = v
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<u8>().ok())
+                    .collect();
+                if parts.len() == 3 {
+                    settings.accent_rgb = (parts[0], parts[1], parts[2]);
+                }
+            }
+            "mod_start" => settings.modules.start = b,
+            "mod_date" => settings.modules.date = b,
+            "mod_music" => settings.modules.music = b,
+            "mod_stats" => settings.modules.stats = b,
+            "mod_net" => settings.modules.net = b,
+            "mod_bright" => settings.modules.bright = b,
+            "mod_vol" => settings.modules.vol = b,
+            "mod_wifi" => settings.modules.wifi = b,
+            "mod_bat" => settings.modules.bat = b,
+            "mod_bin" => settings.modules.bin = b,
+            "beh_autohide" => settings.behavior.auto_hide = b,
+            "beh_fullscreen" => settings.behavior.fullscreen_hide = b,
+            "beh_hover_music" => settings.behavior.hover_music = b,
+            "beh_click_ctrl" => settings.behavior.click_controls = b,
+            "beh_startup" => settings.behavior.startup = b,
+            "beh_border_glow" => settings.behavior.border_glow = b,
+            "beh_bat_alert" => {
+                if let Ok(n) = v.parse::<u8>() {
+                    settings.behavior.battery_alert_pct = match n {
+                        0 | 20 | 30 => n,
+                        _ => 20,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn format_settings_str(s: &AppSettings) -> String {
+    format!(
+        "theme={}\nstyle={}\nposition={}\nradius={}\naccent={},{},{}\n\
+         mod_start={}\nmod_date={}\nmod_music={}\nmod_stats={}\nmod_net={}\nmod_bright={}\n\
+         mod_vol={}\nmod_wifi={}\nmod_bat={}\nmod_bin={}\n\
+         beh_autohide={}\nbeh_fullscreen={}\nbeh_hover_music={}\nbeh_click_ctrl={}\nbeh_startup={}\nbeh_border_glow={}\nbeh_bat_alert={}\n",
+        s.theme.id_str(),
+        s.style.id_str(),
+        s.position.id_str(),
+        s.radius_px,
+        s.accent_rgb.0,
+        s.accent_rgb.1,
+        s.accent_rgb.2,
+        s.modules.start as u8,
+        s.modules.date as u8,
+        s.modules.music as u8,
+        s.modules.stats as u8,
+        s.modules.net as u8,
+        s.modules.bright as u8,
+        s.modules.vol as u8,
+        s.modules.wifi as u8,
+        s.modules.bat as u8,
+        s.modules.bin as u8,
+        s.behavior.auto_hide as u8,
+        s.behavior.fullscreen_hide as u8,
+        s.behavior.hover_music as u8,
+        s.behavior.click_controls as u8,
+        s.behavior.startup as u8,
+        s.behavior.border_glow as u8,
+        s.behavior.battery_alert_pct,
+    )
+}
+
+fn format_pins_tsv(tabs: &[AppTab]) -> String {
+    let mut out = String::new();
+    for tab in tabs.iter().filter(|t| t.pinned) {
+        let clean_name = tab.name.replace(['\t', '\n', '\r'], " ");
+        let clean_exe = tab.exe_name.replace(['\t', '\n', '\r'], " ");
+        let clean_cmd = tab.launch_cmd.replace(['\t', '\n', '\r'], " ");
+        let clean_args = tab.launch_args.replace(['\t', '\n', '\r'], " ");
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\n",
+            clean_name, clean_exe, clean_cmd, clean_args
+        ));
+    }
+    out
+}
+
+fn parse_pins_tsv(content: &str, next_id: &mut u32) -> Vec<AppTab> {
+    let mut loaded = Vec::new();
+    for line in content.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let name = parts[0].trim();
+        let exe = parts[1].trim();
+        let mut cmd = parts[2].trim().to_string();
+        let exe_low = exe.to_ascii_lowercase();
+        let cmd_low = cmd.to_ascii_lowercase();
+        if exe_low.contains("whatsapp")
+            && (cmd == "whatsapp:"
+                || cmd.starts_with("shell:AppsFolder\\5319275A")
+                || cmd_low.contains("\\windowsapps\\"))
+        {
+            cmd = r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".to_string();
+        } else if exe_low == "spotify.exe"
+            && (cmd == "spotify:" || cmd_low.contains("\\windowsapps\\"))
+        {
+            cmd = r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".to_string();
+        } else if cmd_low.contains("\\windowsapps\\") {
+            cmd = safe_launch_cmd_for_window(exe, &cmd, "", name);
+        } else if exe.eq_ignore_ascii_case("Code.exe") && cmd == "code" {
+            cmd = "Code.exe".to_string();
+        }
+        let args = parts.get(3).map(|s| s.trim()).unwrap_or("");
+        if exe.is_empty() {
+            continue;
+        }
+        let (icon, accent_rgb) = guess_icon_and_accent(exe);
+        let id = *next_id;
+        *next_id += 1;
+        loaded.push(AppTab {
+            id,
+            name: name.to_string(),
+            exe_name: exe.to_string(),
+            launch_cmd: cmd,
+            launch_args: args.to_string(),
+            icon,
+            accent_rgb,
+            pinned: true,
+            is_open: false,
+            hwnd: None,
+            window_title: String::new(),
+        });
+    }
+    loaded
 }
 
 fn guess_icon_and_accent(exe: &str) -> (AppIconKind, (u8, u8, u8)) {
@@ -1499,5 +1689,189 @@ fn guess_icon_and_accent(exe: &str) -> (AppIconKind, (u8, u8, u8)) {
         ];
         let color = palette[(ch as usize) % palette.len()];
         (AppIconKind::Monogram(ch), color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_roundtrip_and_clamping() {
+        let mut s = AppSettings::default();
+        s.theme = ThemeId::FrostedSnow;
+        s.style = BarStyle::Notch;
+        s.position = BarPosition::Bottom;
+        s.radius_px = 9;
+        s.accent_rgb = (10, 20, 30);
+        s.modules.bat = false;
+        s.modules.net = false;
+        s.behavior.auto_hide = true;
+        s.behavior.startup = true;
+        s.behavior.border_glow = true;
+        s.behavior.battery_alert_pct = 30;
+
+        let text = format_settings_str(&s);
+        let mut parsed = AppSettings::default();
+        assert!(!parsed.behavior.border_glow);
+        apply_settings_str(&mut parsed, &text);
+
+        assert_eq!(parsed.theme, ThemeId::FrostedSnow);
+        assert_eq!(parsed.style, BarStyle::Notch);
+        assert_eq!(parsed.position, BarPosition::Bottom);
+        assert_eq!(parsed.radius_px, 9);
+        assert_eq!(parsed.accent_rgb, (10, 20, 30));
+        assert!(!parsed.modules.bat);
+        assert!(!parsed.modules.net);
+        assert!(parsed.behavior.auto_hide);
+        assert!(parsed.behavior.startup);
+        assert!(parsed.behavior.border_glow);
+        assert_eq!(parsed.behavior.battery_alert_pct, 30);
+
+        apply_settings_str(
+            &mut parsed,
+            "radius=99\naccent=1,2\ntheme=unknown\nbeh_autohide=true\nbeh_bat_alert=77\nunknown_key=123\n",
+        );
+        assert_eq!(parsed.radius_px, 16);
+        assert_eq!(parsed.accent_rgb, (10, 20, 30));
+        assert_eq!(parsed.theme, ThemeId::ObsidianGlass);
+        assert!(parsed.behavior.auto_hide);
+        assert_eq!(parsed.behavior.battery_alert_pct, 20);
+    }
+
+    #[test]
+    fn pins_tsv_sanitizes_and_migrates() {
+        let tabs = vec![
+            AppTab {
+                id: 1,
+                name: "My\tApp\nName".to_string(),
+                exe_name: "my\tapp.exe".to_string(),
+                launch_cmd: "C:\\Apps\\my\rapp.exe".to_string(),
+                launch_args: "--flag\tval".to_string(),
+                icon: AppIconKind::Monogram('M'),
+                accent_rgb: (1, 2, 3),
+                pinned: true,
+                is_open: false,
+                hwnd: None,
+                window_title: String::new(),
+            },
+            AppTab {
+                id: 2,
+                name: "Unpinned".to_string(),
+                exe_name: "skip.exe".to_string(),
+                launch_cmd: "skip.exe".to_string(),
+                launch_args: String::new(),
+                icon: AppIconKind::Monogram('S'),
+                accent_rgb: (1, 2, 3),
+                pinned: false,
+                is_open: true,
+                hwnd: None,
+                window_title: String::new(),
+            },
+        ];
+
+        let tsv = format_pins_tsv(&tabs);
+        assert_eq!(tsv.lines().count(), 1);
+        assert_eq!(tsv.lines().next().unwrap().split('\t').count(), 4);
+
+        let mut next_id = 100;
+        let parsed = parse_pins_tsv(
+            "WhatsApp\tWhatsApp.exe\twhatsapp:\t\n\
+             Spotify\tSpotify.exe\tC:\\Program Files\\WindowsApps\\Spotify\\Spotify.exe\t\n\
+             VS Code\tCode.exe\tcode\t\n\
+             BadLine\tOnlyTwo\n\
+             EmptyExe\t\tfoo.exe\t\n",
+            &mut next_id,
+        );
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(next_id, 103);
+        assert_eq!(
+            parsed[0].launch_cmd,
+            r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
+        );
+        assert_eq!(
+            parsed[1].launch_cmd,
+            r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"
+        );
+        assert_eq!(parsed[2].launch_cmd, "Code.exe");
+    }
+
+    #[test]
+    fn safe_launch_cmd_resolves_aumid_and_windowsapps() {
+        assert_eq!(
+            safe_launch_cmd_for_window("app.exe", "C:\\foo\\app.exe", "Pub.App_abc!Main", "App"),
+            r"shell:AppsFolder\Pub.App_abc!Main"
+        );
+        assert_eq!(
+            safe_launch_cmd_for_window(
+                "MyApp.exe",
+                r"C:\Program Files\WindowsApps\Vendor.MyApp_1.2.3.0_x64__8wekyb3d8bbwe\MyApp.exe",
+                "",
+                "MyApp"
+            ),
+            r"shell:AppsFolder\Vendor.MyApp_8wekyb3d8bbwe!App"
+        );
+        assert_eq!(
+            safe_launch_cmd_for_window(
+                "notepad.exe",
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11_x64__8wekyb3d8bbwe\Notepad.exe",
+                "",
+                "Notepad"
+            ),
+            r"shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+        );
+        assert_eq!(
+            safe_launch_cmd_for_window("tool.exe", r"C:\Tools\tool.exe", "", "Tool"),
+            r"C:\Tools\tool.exe"
+        );
+    }
+
+    #[test]
+    fn friendly_app_name_and_matching() {
+        assert_eq!(friendly_app_name("Code.exe"), "VS Code");
+        assert_eq!(friendly_app_name("my_cool-tool.EXE"), "My cool tool");
+        assert_eq!(friendly_app_name("café.exe"), "Café");
+        assert_eq!(friendly_app_name("αβ.exe"), "Αβ");
+        assert_eq!(friendly_app_name(""), "App");
+        assert!(exe_names_match("WhatsApp.exe", "whatsapp.root.exe"));
+        assert!(!exe_names_match("chrome.exe", "msedge.exe"));
+    }
+
+    #[test]
+    fn dark_on_accent_adapts_to_luminance() {
+        let mut s = AppSettings::default();
+        s.accent_rgb = (251, 191, 36); // bright amber
+        assert_eq!(s.resolve_theme().dark_on_accent, (6, 19, 31));
+        s.accent_rgb = (30, 58, 138); // dark indigo
+        assert_eq!(s.resolve_theme().dark_on_accent, (248, 250, 252));
+    }
+
+    #[test]
+    fn extra_catalog_unpinned_and_custom_pin_works() {
+        let mut state = AppState::new();
+        assert!(
+            state.extra_catalog.iter().all(|t| !t.pinned),
+            "extra_catalog defaults must start unpinned"
+        );
+        state.set_installed_apps(vec![(
+            "Obsidian".to_string(),
+            "Obsidian.exe".to_string(),
+            r"C:\Users\Test\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Obsidian.lnk".to_string(),
+        )]);
+        let before = state.open_tabs.len();
+        state.pin_installed_app(0);
+        assert_eq!(state.open_tabs.len(), before + 1);
+        assert!(state.open_tabs.iter().any(|t| t.name == "Obsidian" && t.pinned));
+        // Pinning again toggles off and removes closed entry
+        state.pin_installed_app(0);
+        assert_eq!(state.open_tabs.len(), before);
+
+        state.pin_custom_path(r"D:\Tools\my_portable-app.exe");
+        let after_custom = state.open_tabs.len();
+        assert_eq!(after_custom, before + 1);
+        assert!(state.open_tabs.iter().any(|t| t.name == "My portable app" && t.pinned));
+        // Duplicate path does not add a second copy
+        state.pin_custom_path(r"D:\Tools\my_portable-app.exe");
+        assert_eq!(state.open_tabs.len(), after_custom);
     }
 }

@@ -74,8 +74,6 @@ pub enum TextAlign {
 }
 
 pub struct LayeredCanvas {
-    pub d2d_factory: ID2D1Factory,
-    pub dwrite_factory: IDWriteFactory,
     pub dc_rt: ID2D1DCRenderTarget,
     mem_dc: HDC,
     dib_bmp: Option<HBITMAP>,
@@ -90,11 +88,11 @@ pub struct LayeredCanvas {
     pub fmt_bar_mono: IDWriteTextFormat,
     pub fmt_cyber: IDWriteTextFormat,
     wic_factory: Option<IWICImagingFactory>,
-    icon_cache: RefCell<HashMap<String, Option<ID2D1Bitmap>>>,
+    solid_brush: Option<ID2D1SolidColorBrush>,
+    icon_cache: RefCell<HashMap<String, (Option<ID2D1Bitmap>, Option<Instant>)>>,
     preview_cache: RefCell<HashMap<isize, (Instant, ID2D1Bitmap, f32, f32)>>,
     pub width_px: i32,
     pub height_px: i32,
-    pub dpi_scale: f32,
 }
 
 impl Drop for LayeredCanvas {
@@ -248,10 +246,15 @@ impl LayeredCanvas {
 
             let wic_factory: Option<IWICImagingFactory> =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
+            let init_col = D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            };
+            let solid_brush = dc_rt.CreateSolidColorBrush(&init_col, None).ok();
 
             Ok(Self {
-                d2d_factory,
-                dwrite_factory,
                 dc_rt,
                 mem_dc,
                 dib_bmp: None,
@@ -266,11 +269,11 @@ impl LayeredCanvas {
                 fmt_bar_mono,
                 fmt_cyber,
                 wic_factory,
+                solid_brush,
                 icon_cache: RefCell::new(HashMap::new()),
                 preview_cache: RefCell::new(HashMap::new()),
                 width_px: 0,
                 height_px: 0,
-                dpi_scale,
             })
         }
     }
@@ -383,7 +386,7 @@ impl LayeredCanvas {
                 2.2,
                 rgba(0, 0, 0, if theme.is_light { 0.12 } else { 0.30 }),
             );
-            if theme.is_cyber {
+            if theme.is_cyber && theme.border_glow {
                 self.stroke_round_rect(
                     x - 0.4,
                     y - 0.4,
@@ -425,7 +428,19 @@ impl LayeredCanvas {
                 1.0,
                 inner_rim,
             );
-            self.stroke_round_rect(x, y, w, h, r, 1.0, rgba_t(theme.border_rgba));
+            self.stroke_round_rect(
+                x,
+                y,
+                w,
+                h,
+                r,
+                1.0,
+                if theme.border_glow {
+                    rgb_a(theme.accent_rgb, if theme.is_cyber { 0.50 } else { 0.34 })
+                } else {
+                    rgba_t(theme.border_rgba)
+                },
+            );
             let pad = (r * 0.7).max(8.0);
             if w > pad * 2.0 + 4.0 {
                 self.draw_line(
@@ -436,21 +451,21 @@ impl LayeredCanvas {
                     1.1,
                     rgba_t(theme.specular_rgba),
                 );
-                let pill_w = (w * 0.24).clamp(24.0, 68.0);
+                let pill_w = (w * 0.48).clamp(48.0, 140.0).min(w - pad * 2.0);
                 let px = x + (w - pill_w) * 0.5;
                 self.draw_line(
                     px,
                     y + 1.2,
                     px + pill_w,
                     y + 1.2,
-                    1.4,
-                    rgb_a(theme.accent_rgb, 0.52),
+                    1.6,
+                    rgb_a(theme.accent_rgb, 0.78),
                 );
             }
             return;
         }
 
-        if theme.is_cyber {
+        if theme.is_cyber && theme.border_glow {
             self.stroke_round_rect(
                 x - 0.5,
                 y - 0.5,
@@ -462,7 +477,19 @@ impl LayeredCanvas {
             );
         }
         self.fill_round_rect(x, y, w, h, r, rgb_a(theme.bg_rgb, theme.bg_alpha));
-        self.stroke_round_rect(x, y, w, h, r, 1.0, rgba_t(theme.border_rgba));
+        self.stroke_round_rect(
+            x,
+            y,
+            w,
+            h,
+            r,
+            1.0,
+            if theme.border_glow && !theme.is_cyber {
+                rgb_a(theme.accent_rgb, if theme.is_light { 0.26 } else { 0.24 })
+            } else {
+                rgba_t(theme.border_rgba)
+            },
+        );
         // Subtle specular top highlight on taskbar pills
         let pad = (r * 0.7).max(6.0);
         if w > pad * 2.0 + 4.0 {
@@ -522,8 +549,20 @@ impl LayeredCanvas {
             1.0,
             rgba(255, 255, 255, if theme.is_light { 0.65 } else { 0.08 }),
         );
-        // Crisp border & top luminous rim
-        self.stroke_round_rect(x, y, w, h, r, 1.0, rgba_t(theme.border_rgba));
+        // Crisp border & top luminous rim (accent-tinted only when Border Glow is enabled)
+        self.stroke_round_rect(
+            x,
+            y,
+            w,
+            h,
+            r,
+            1.0,
+            if theme.border_glow {
+                rgb_a(theme.accent_rgb, if theme.is_cyber { 0.48 } else { 0.30 })
+            } else {
+                rgba_t(theme.border_rgba)
+            },
+        );
         let pad = (r * 0.7).max(12.0);
         if w > pad * 2.0 + 4.0 {
             self.draw_line(
@@ -534,15 +573,15 @@ impl LayeredCanvas {
                 1.2,
                 rgba_t(theme.specular_rgba),
             );
-            let accent_w = 120.0;
+            let accent_w = 180.0;
             let ax = x + 190.0 + ((w - 190.0 - accent_w) * 0.5).max(0.0);
             self.draw_line(
                 ax,
                 y + 1.3,
                 ax + accent_w,
                 y + 1.3,
-                1.5,
-                rgb_a(theme.accent_rgb, 0.55),
+                1.7,
+                rgb_a(theme.accent_rgb, 0.78),
             );
         }
     }
@@ -583,6 +622,12 @@ impl LayeredCanvas {
     }
 
     pub fn brush(&self, color: D2D1_COLOR_F) -> Option<ID2D1SolidColorBrush> {
+        if let Some(ref b) = self.solid_brush {
+            unsafe {
+                b.SetColor(&color);
+            }
+            return Some(b.clone());
+        }
         unsafe { self.dc_rt.CreateSolidColorBrush(&color, None).ok() }
     }
 
@@ -788,22 +833,29 @@ impl LayeredCanvas {
             tab.exe_name.to_ascii_lowercase(),
             tab.launch_cmd.to_ascii_lowercase()
         );
+        let now = Instant::now();
         let needs_load = {
             let cache = self.icon_cache.borrow();
             match cache.get(&key) {
                 None => true,
-                // Retry once if the app just opened and we didn't have its icon yet
-                Some(None) => tab.is_open,
-                Some(Some(_)) => false,
+                // Retry at most once every 5s when an open app didn't yield an icon yet
+                Some((None, last_try)) => {
+                    tab.is_open
+                        && last_try
+                            .map(|t| now.duration_since(t) >= Duration::from_secs(5))
+                            .unwrap_or(true)
+                }
+                Some((Some(_), _)) => false,
             }
         };
 
         if needs_load {
             let bmp = self.load_app_bitmap(tab);
-            self.icon_cache.borrow_mut().insert(key.clone(), bmp);
+            let retry_ts = if bmp.is_none() { Some(now) } else { None };
+            self.icon_cache.borrow_mut().insert(key.clone(), (bmp, retry_ts));
         }
 
-        if let Some(Some(bmp)) = self.icon_cache.borrow().get(&key) {
+        if let Some((Some(bmp), _)) = self.icon_cache.borrow().get(&key) {
             let half = size * 0.5;
             let dest = D2D_RECT_F {
                 left: cx - half,

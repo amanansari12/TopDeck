@@ -17,7 +17,6 @@ pub fn render_settings_window(canvas: &LayeredCanvas, state: &mut AppState, w: f
     let accent_col = rgb_a(theme.accent_rgb, 1.0);
     let chip_col = rgba_t(theme.inner_chip_rgba);
     let border_col = rgba_t(theme.border_rgba);
-    let track_col = rgba_t(theme.track_rgba);
 
     canvas.draw_settings_glass_surface(2.0, 2.0, w - 4.0, h - 4.0, 24.0, &theme);
 
@@ -204,8 +203,6 @@ pub fn render_settings_window(canvas: &LayeredCanvas, state: &mut AppState, w: f
         rect: save_r,
         action: PopoverAction::SettingsClose,
     });
-
-    let _ = track_col;
 }
 
 fn render_themes_tab(
@@ -342,20 +339,20 @@ fn render_themes_tab(
         });
     }
 
-    // Elevated Satin Matte Info Pill
+    // Border Glow Toggle (off by default for clean neutral borders)
     let y2 = 318.0;
-    canvas.fill_round_rect(bx, y2, bw, 56.0, 14.0, chip_col);
-    canvas.stroke_round_rect(bx, y2, bw, 56.0, 14.0, 1.0, border_col);
-    canvas.draw_text("Elevated Satin Matte", bx + 14.0, y2 + 10.0, 220.0, 16.0, &canvas.fmt_semi, TextAlign::Left, text_col);
-    canvas.draw_text(
-        "Settings modal & popup cards use solid matte surfaces with zero background bleed",
-        bx + 14.0,
-        y2 + 29.0,
-        bw - 28.0,
-        16.0,
-        &canvas.fmt_small,
-        TextAlign::Left,
-        muted_col,
+    draw_toggle_row(
+        canvas,
+        &mut state.settings_actions,
+        theme,
+        bx,
+        y2,
+        bw,
+        56.0,
+        "Accent Border Glow",
+        "Tint outer pill, popover & Cyber Crisp borders with your accent color",
+        state.settings.behavior.border_glow,
+        PopoverAction::SettingsToggleBehavior(BehaviorToggle::BorderGlow),
     );
 }
 
@@ -619,9 +616,9 @@ fn render_behavior_tab(
         (BehaviorToggle::Startup, "Run TopDeck on Windows Startup", "Launch immediately at Windows logon via Task Scheduler", b.startup),
     ];
 
-    let row_h = 50.0;
+    let row_h = 44.0;
     for (idx, (tok, title, desc, on)) in items.iter().enumerate() {
-        let ry = 70.0 + idx as f32 * (row_h + 10.0);
+        let ry = 66.0 + idx as f32 * (row_h + 7.0);
         draw_toggle_row(
             canvas,
             &mut state.settings_actions,
@@ -637,13 +634,82 @@ fn render_behavior_tab(
         );
     }
 
-    canvas.fill_round_rect(bx, 380.0, bw, 44.0, 12.0, chip_col);
+    // Low Battery Alert Threshold Selector (Off | 30% | 20%)
+    let ay = 66.0 + items.len() as f32 * (row_h + 7.0) + 2.0;
+    let ah = 48.0;
+    let border_col = rgba_t(theme.border_rgba);
+    let accent_col = rgb_a(theme.accent_rgb, 1.0);
+    canvas.fill_round_rect(bx, ay, bw, ah, 12.0, chip_col);
+    canvas.stroke_round_rect(bx, ay, bw, ah, 12.0, 1.0, border_col);
+    canvas.draw_text(
+        "Low Battery Alert",
+        bx + 14.0,
+        ay + 7.0,
+        240.0,
+        17.0,
+        &canvas.fmt_semi,
+        TextAlign::Left,
+        text_col,
+    );
+    canvas.draw_text(
+        "Show a 3s warning popover when battery drops below threshold",
+        bx + 14.0,
+        ay + 24.0,
+        bw - 208.0,
+        16.0,
+        &canvas.fmt_small,
+        TextAlign::Left,
+        muted_col,
+    );
+    let opts = [(0u8, "Off"), (30u8, "30%"), (20u8, "20%")];
+    for (idx, (val, label)) in opts.iter().enumerate() {
+        let btn_w = 54.0;
+        let btn_x = bx + bw - 180.0 + idx as f32 * (btn_w + 5.0);
+        let br = RectF {
+            x: btn_x,
+            y: ay + 11.0,
+            w: btn_w,
+            h: 26.0,
+        };
+        let active = state.settings.behavior.battery_alert_pct == *val;
+        canvas.fill_round_rect(
+            br.x,
+            br.y,
+            br.w,
+            br.h,
+            13.0,
+            if active { accent_col } else { chip_col },
+        );
+        if !active {
+            canvas.stroke_round_rect(br.x, br.y, br.w, br.h, 13.0, 1.0, border_col);
+        }
+        canvas.draw_text(
+            label,
+            br.x,
+            br.y,
+            br.w,
+            br.h,
+            &canvas.fmt_small,
+            TextAlign::Center,
+            if active {
+                rgb_a(theme.dark_on_accent, 1.0)
+            } else {
+                text_col
+            },
+        );
+        state.settings_actions.push(HitAction {
+            rect: br,
+            action: PopoverAction::SettingsPickBatteryAlert(*val),
+        });
+    }
+
+    canvas.fill_round_rect(bx, 390.0, bw, 38.0, 12.0, chip_col);
     canvas.draw_text(
         "Shortcuts: Ctrl+Alt+P toggles Pin/Auto-Hide · Ctrl+Alt+Q quits safely",
         bx + 14.0,
-        380.0,
+        390.0,
         bw - 28.0,
-        44.0,
+        38.0,
         &canvas.fmt_small,
         TextAlign::Left,
         muted_col,

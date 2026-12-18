@@ -55,13 +55,20 @@ pub fn start_media_worker() -> MediaBridge {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
         let mut preferred = MediaSource::Spotify;
-        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        let mut manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
             .ok()
             .and_then(|op| op.get().ok());
         let mut anchor = TimelineAnchor::default();
+        let mut pending_cmd: Option<MediaCommand> = None;
 
         loop {
-            while let Ok(cmd) = cmd_rx.try_recv() {
+            if manager.is_none() {
+                manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                    .ok()
+                    .and_then(|op| op.get().ok());
+            }
+
+            let mut drain_cmd = |cmd: MediaCommand| {
                 match cmd {
                     MediaCommand::SetPreferredSource(src) => preferred = src,
                     MediaCommand::PlayPause(src) => {
@@ -109,6 +116,13 @@ pub fn start_media_worker() -> MediaBridge {
                     }
                     MediaCommand::RefreshNow => {}
                 }
+            };
+
+            if let Some(cmd) = pending_cmd.take() {
+                drain_cmd(cmd);
+            }
+            while let Ok(cmd) = cmd_rx.try_recv() {
+                drain_cmd(cmd);
             }
 
             let info = if let Some(ref mgr) = manager {
@@ -116,8 +130,14 @@ pub fn start_media_worker() -> MediaBridge {
             } else {
                 MediaInfo::default()
             };
-            let _ = info_tx.send(info);
-            thread::sleep(Duration::from_millis(450));
+            if info_tx.send(info).is_err() {
+                break;
+            }
+            match cmd_rx.recv_timeout(Duration::from_millis(450)) {
+                Ok(cmd) => pending_cmd = Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
     });
 
@@ -264,7 +284,7 @@ fn read_media_info(
         last_updated_100ns = tl.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
     }
 
-    let span_100ns = (raw_end_100ns - raw_start_100ns).max(raw_end_100ns).max(0);
+    let span_100ns = (raw_end_100ns - raw_start_100ns).max(0);
     info.duration_secs = (span_100ns / 10_000_000) as u64;
 
     let raw_rel_100ns = (raw_pos_100ns - raw_start_100ns).max(0);
