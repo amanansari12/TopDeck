@@ -1,6 +1,6 @@
 [package]
 name = "topdeck"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 description = "Lightweight Linux-style Windows taskbar replacement in pure Rust with hover pill popovers"
 

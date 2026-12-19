@@ -20,11 +20,11 @@ Designed to stay minimal, crisp, and fast without replacing or locking you out o
 
 Grab the latest pre-built release directly from **[Latest GitHub Release](https://github.com/amanansari12/TopDeck/releases/latest)**:
 
-- **Windows Installer (Recommended):** [Download Latest `TopDeck-Setup-1.2.0-win64.exe`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-Setup-1.2.0-win64.exe)  
+- **Windows Installer (Recommended):** [Download Latest `TopDeck-Setup-1.2.1-win64.exe`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-Setup-1.2.1-win64.exe)  
   Installs to `%LOCALAPPDATA%\Programs\TopDeck`, adds Start Menu & Desktop shortcuts, and registers an uninstaller in Windows **Installed Apps**.
-- **Portable ZIP:** [Download Latest `TopDeck-1.2.0-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-1.2.0-win64-portable.zip)  
+- **Portable ZIP:** [Download Latest `TopDeck-1.2.1-win64-portable.zip`](https://github.com/amanansari12/TopDeck/releases/latest/download/TopDeck-1.2.1-win64-portable.zip)  
   Extract and run `TopDeck.exe` directly with no installation.
-- **What's New:** See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full `v1.2.0` changelog.
+- **What's New:** See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full `v1.2.1` changelog.
 
 > **Note on Windows SmartScreen ("Windows protected your PC"):**  
 > Because TopDeck is a newly released open-source app and does not yet have a paid Authenticode code-signing certificate, Windows Defender SmartScreen displays an *"unrecognized app"* prompt on first download.  
@@ -32,11 +32,11 @@ Grab the latest pre-built release directly from **[Latest GitHub Release](https:
 > - **100% Open Source & Non-Intrusive:** All source code (`src/` and `installer/`) is fully visible in this repository—zero telemetry, no administrator rights required, and no Windows system files are modified. You can exit anytime (`Ctrl + Alt + Q` or `Shift + Right-Click`) or uninstall cleanly from Windows **Installed Apps**.
 > - **Prefer to compile yourself?** Follow [Build from Source](#build-from-source) below to produce the exact same binary locally.
 
-### Verify Download (`v1.2.0`)
+### Verify Download (`v1.2.1`)
 Verify downloaded files in PowerShell against the checksums published on the [GitHub Release page](https://github.com/amanansari12/TopDeck/releases/latest):
 ```powershell
-Get-FileHash TopDeck-Setup-1.2.0-win64.exe -Algorithm SHA256
-Get-FileHash TopDeck-1.2.0-win64-portable.zip -Algorithm SHA256
+Get-FileHash TopDeck-Setup-1.2.1-win64.exe -Algorithm SHA256
+Get-FileHash TopDeck-1.2.1-win64-portable.zip -Algorithm SHA256
 ```
 
 ---
@@ -174,7 +174,7 @@ TopDeck/
 ├── build.rs                    # Compiles Windows icon, DPI manifest & version metadata
 ├── package.ps1                 # Builds dist\ installer & portable ZIP release artifacts
 ├── README.md                   # Project overview, download links & usage guide
-├── RELEASE_NOTES.md            # Changelog & release notes for v1.2.0
+├── RELEASE_NOTES.md            # Changelog & release notes for v1.2.1
 ├── .gitignore                  # Excludes /target/, /installer/target/, /dist/ & local clutter
 ├── docs/
 │   └── SECURE_CONNECT_ARCHITECTURE.md  # Draft spec for standalone mobile companion app
