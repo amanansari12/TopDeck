@@ -1,4 +1,9 @@
+pub mod app_icons;
+pub mod bar;
 pub mod canvas;
-pub mod render_bar;
-pub mod render_popover;
-pub mod render_settings;
+pub mod format;
+pub mod icons;
+pub mod popovers;
+pub mod settings;
+pub mod widgets;
+pub mod window_capture;

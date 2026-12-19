@@ -1,4 +1,12 @@
+pub mod apps;
 pub mod audio;
 pub mod brightness;
+pub mod common;
+pub mod datetime;
 pub mod media;
-pub mod system;
+pub mod power;
+pub mod shell;
+pub mod startup;
+pub mod stats;
+pub mod wifi;
+pub mod windows;

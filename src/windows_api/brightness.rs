@@ -15,11 +15,11 @@ use windows::Win32::System::Registry::{
     KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_VALUE_TYPE,
 };
 
+use super::common::CREATE_NO_WINDOW;
+
 const NIGHT_LIGHT_STATE_KEY: PCWSTR = w!(
     r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate"
 );
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static BRIGHTNESS_TX: OnceLock<Arc<(Mutex<Option<u32>>, Condvar)>> = OnceLock::new();
 

@@ -74,7 +74,7 @@ Get-FileHash TopDeck-1.2.2-win64-portable.zip -Algorithm SHA256
 - **Volume & App Mixer:** Scroll on the pill or click to control master volume/mute and individual app sessions via **Windows Core Audio**.
 - **Battery & Low Battery Alert:** Semantic battery icon (green / amber ≤ 35% / red ≤ 20%) with a Windows taskbar-style **charging plug icon**, automatic hide on desktops without a battery, and a configurable **3-second Low Battery Alert** toast (**`Off | 30% | 20%`**) with a one-click **Saver** button.
 - **Recycle Bin:** Item indicator with hover preview to **Empty** (non-blocking confirmation dialog) and single-click shortcut to open the Recycle Bin.
-- **Date & Time Calendar:** Click-only monthly calendar popover with Previous / Next month navigation and quick **Today** jump.
+- **Date & Time Calendar:** Click-only monthly calendar popover with Previous / Next month navigation, quick **Today** jump, and a live **12h / 24h** clock format toggle.
 
 ### Themes & Live Settings Studio (`TopDeck Settings`)
 All changes apply live with zero restart required across **4 Settings tabs**:
@@ -92,9 +92,9 @@ All changes apply live with zero restart required across **4 Settings tabs**:
    - `Dynamic Notch` — Tight centered macOS-style cluster
    - `Borderless Clear` — Zero pill background until hovered
    - `Cyber Crisp` — Sharp corners with monospace font and optional accent border glow
-3. **Modules** — Toggle each module live:
+3. **Modules & Order** — Toggle each module live:
    - Start Button, Date & Time Pill, Music & Media Pill, CPU & RAM Usage, Network Down Speed, Display Brightness, Volume & App Mixer, Wi-Fi Network, Battery, Recycle Bin
-4. **Apps & System** — Behavior toggles (Auto-Hide, Fullscreen Hide, Hover Popovers, Click-Only Hardware Cards), **Low Battery Alert (`Off | 30% | 20%`)**, and **Run TopDeck on Windows Startup** (instant `ONLOGON` Task Scheduler launch)
+4. **Apps & System** — Behavior toggles (Auto-Hide, Fullscreen Hide, Hover Popovers, Click-Only Hardware Cards), **Low Battery Alert (`Off | 30% | 20%`)**, **Clock Format (`12h | 24h`)**, and **Run TopDeck on Windows Startup** (instant `ONLOGON` Task Scheduler launch)
 
 ---
 
@@ -135,6 +135,8 @@ Because TopDeck interfaces directly with native Windows APIs, it compiles and ru
    - Install **Visual Studio** or **Visual Studio Build Tools** with the **"Desktop development with C++"** workload and the **Windows 10/11 SDK**.
 
 ### Build from Source & Run Tests
+Run the unit test suite (`cargo test` runs **15 unit tests** covering settings/pins TSV persistence, Store/PWA launch resolution, app matching, calendar math, formatters, clock formatting, and Night Light blob toggling), build the release binary, or package desktop artifacts:
+
 ```powershell
 git clone https://github.com/amanansari12/TopDeck.git
 cd TopDeck
@@ -146,7 +148,7 @@ Run the compiled executable:
 ```powershell
 .\target\release\topdeck.exe
 ```
-Or package both the Windows installer and portable ZIP into `dist\`:
+Or package both the Windows Setup installer (`dist\TopDeck-Setup-1.2.2-win64.exe`) and portable ZIP (`dist\TopDeck-1.2.2-win64-portable.zip`) into `dist\`:
 ```powershell
 .\package.ps1
 ```
@@ -166,6 +168,13 @@ TopDeck persists user preferences automatically with no manual config editing ne
 ---
 
 ## Project Architecture
+
+TopDeck's source tree is organized into **54 focused Rust modules** under `src/` with strict one-way layering:
+
+- **`main.rs` → `app/`**: Entrypoint, Win32 window procedures, AppBar docking, async workers, timer loop, and action routing.
+- **`ui/`**: Direct2D rendering layer split into shared primitives (`canvas.rs`, `icons.rs`, `widgets.rs`, `format.rs`), `bar.rs`, one file per popover (`popovers/`), and one file per settings tab (`settings/`).
+- **`windows_api/`**: Isolated native Windows OS backends (Core Audio, DDC/CI + WMI + Night Light, WinRT SMTC, WLAN Wi-Fi, window scanning, stats, power, shell, startup, and file picker).
+- **`state/`**: Pure data models, themes, settings/pins persistence, and app matching logic with zero UI or Win32 dependencies.
 
 ```text
 TopDeck/
@@ -191,20 +200,66 @@ TopDeck/
 │   ├── build.rs & setup.rc     # Embeds TopDeck icon & installer metadata
 │   └── src/main.rs             # Self-contained installer, shortcuts & Installed Apps uninstaller
 └── src/
-    ├── main.rs                 # Win32 message loops, AppBar docking, hotkeys, event routing
-    ├── state.rs                # Themes, styles, modules, settings/pins persistence, app state
-    ├── ui/
+    ├── main.rs                 # Entrypoint, DPI/COM init, window creation & Win32 message loop
+    ├── app/                    # Application runtime & Win32 orchestration
+    │   ├── mod.rs              # AppRuntime, thread-local state access & redraw helpers
+    │   ├── appbar.rs           # SHAppBarMessage docking, auto-hide & fullscreen suppression
+    │   ├── bar_events.rs       # Taskbar WndProc (hover, click, right/middle-click, wheel)
+    │   ├── dwm_thumb.rs        # DWM live thumbnail overlay window & FFI bindings
+    │   ├── popover_actions.rs  # Popover action dispatcher & interactive slider dragging
+    │   ├── popover_window.rs   # Popover WndProc, open/close/pin, positioning & hover bridge
+    │   ├── settings_window.rs  # Settings window WndProc & action routing
+    │   ├── tasks.rs            # Async startup probes, media updates & Wi-Fi background tasks
+    │   ├── timer.rs            # WM_TIMER loop: hotkeys, polling & low battery alerts
+    │   └── windows.rs          # WNDCLASS registration, window creation, focus & clipboard
+    ├── state/                  # Domain models, configuration & persistence
+    │   ├── mod.rs              # AppState struct, constructors & re-exports
+    │   ├── actions.rs          # PopoverKind, HoverZone, RectF, HitAction & PopoverAction
+    │   ├── apps.rs             # AppTab, pins.tsv I/O, window matching & Store/PWA resolution
+    │   ├── models.rs           # Media, Audio, Brightness, Wi-Fi, Battery & stats structs
+    │   ├── settings.rs         # AppSettings, module/behavior toggles & settings.tsv I/O
+    │   └── theme.rs            # Themes, bar styles, positions & ResolvedTheme
+    ├── ui/                     # Direct2D rendering layer
     │   ├── mod.rs              # UI module exports
-    │   ├── canvas.rs           # WS_EX_LAYERED + Direct2D ID2D1DCRenderTarget + UpdateLayeredWindow
-    │   ├── render_bar.rs       # Top/bottom bar layout, Start pill, app dock, status islands
-    │   ├── render_popover.rs   # Music mixer, Wi-Fi manager, calendar, stats, preview & sliders
-    │   └── render_settings.rs  # TopDeck Settings studio (4 tabs, theme cards, toggles, sliders)
-    └── windows_api/
-        ├── mod.rs              # Native backend exports
+    │   ├── app_icons.rs        # Shell/HWND/EXE icon loading, WIC conversion & icon cache
+    │   ├── bar.rs              # Top/bottom bar layout, Start pill, app dock & status islands
+    │   ├── canvas.rs           # LayeredCanvas (Direct2D/DirectWrite/WIC & UpdateLayeredWindow)
+    │   ├── format.rs           # Text truncation & speed/byte/time formatters
+    │   ├── icons.rs            # Vector icon painters & fallback app glyph rendering
+    │   ├── widgets.rs          # Shared sliders, toggle rows, scrollbar & clipped hitboxes
+    │   ├── window_capture.rs   # PrintWindow thumbnail capture & preview cache
+    │   ├── popovers/           # Dedicated renderer per popover card
+    │   │   ├── mod.rs          # Popover sizing & render dispatcher
+    │   │   ├── add_tab.rs      # Searchable Pin & Launch Apps launcher
+    │   │   ├── app_preview.rs  # Hover window preview card (Pin / Close / thumbnail)
+    │   │   ├── battery.rs      # Battery power modes & Low Battery Alert toast
+    │   │   ├── brightness.rs   # Display brightness slider & Night Light switch
+    │   │   ├── datetime.rs     # Monthly calendar popover & 12h/24h toggle
+    │   │   ├── music.rs        # Music/SMTC card, seek bar & app volume strip
+    │   │   ├── recycle_bin.rs  # Recycle Bin open & empty card
+    │   │   ├── system_stats.rs # CPU/RAM/Network monitor card
+    │   │   ├── volume.rs       # Master volume & per-app audio mixer
+    │   │   └── wifi.rs         # Wi-Fi manager, scan header & password drawer
+    │   └── settings/           # TopDeck Settings studio (one file per tab)
+    │       ├── mod.rs          # Studio frame, sidebar, footer & tab dispatcher
+    │       ├── behavior.rs     # Apps & System tab
+    │       ├── modules.rs      # Modules visibility tab
+    │       ├── style.rs        # Bar Style, Position & Radius tab
+    │       └── themes.rs       # Themes, accent swatches & Border Glow tab
+    └── windows_api/            # Native Windows OS backends
+        ├── mod.rs              # Backend exports
+        ├── apps.rs             # Start Menu .lnk scanner & custom app file picker
         ├── audio.rs            # Windows Core Audio master & per-app session mixer
-        ├── brightness.rs       # DDC/CI external monitor & WMI laptop brightness control
+        ├── brightness.rs       # DDC/CI + WMI brightness & Night Light CloudStore toggle
+        ├── common.rs           # Shared CREATE_NO_WINDOW, wide string, XML & FILETIME helpers
+        ├── datetime.rs         # Local clock reader & 12h/24h formatter
         ├── media.rs            # Async WinRT SMTC worker (Spotify & system media sessions)
-        └── system.rs           # WLAN API, CPU/RAM/Net sampler, app icons/windows, Recycle Bin, Startup
+        ├── power.rs            # Battery status & powercfg mode switcher
+        ├── shell.rs            # Recycle Bin & Start Menu shell actions
+        ├── startup.rs          # Task Scheduler XML & HKCU Run key management
+        ├── stats.rs            # CPU, RAM & IP Helper network sampler
+        ├── wifi.rs             # Native WLAN scan, connect, disconnect, forget & IPv4 lookup
+        └── windows.rs          # Open window scanner, fullscreen check, focus/launch/close & exe lookup
 ```
 
 ---

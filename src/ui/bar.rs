@@ -1,7 +1,12 @@
 use crate::state::{
-    AppState, BarPosition, BarStyle, HoverZone, MediaPlaybackState, RectF,
+    AppState, BarPosition, BarStyle, HoverZone, MediaPlaybackState, PopoverKind, RectF,
 };
 use crate::ui::canvas::{rgb_a, rgba, rgba_t, LayeredCanvas, TextAlign};
+use crate::ui::format::{format_net_short, truncate_str};
+use crate::ui::icons::{
+    draw_battery_icon, draw_gear_icon, draw_music_note, draw_pin_icon, draw_recycle_bin_icon,
+    draw_speaker_icon, draw_sun_icon, draw_wifi_icon,
+};
 
 pub const BAR_HEIGHT_DIP: f32 = 30.0;
 pub const HIDDEN_STRIP_DIP: f32 = 6.0;
@@ -102,8 +107,17 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
     let pin_w = 24.0;
     let sys_gap = if mods.stats { 2.0 } else { 0.0 };
     let bat_gap = if show_bat { 2.0 } else { 0.0 };
-    let right_w =
-        sys_w + sys_gap + bright_w + vol_w + wifi_w + bat_w + bat_gap + trash_w + gear_w + pin_w + 12.0;
+    let right_w = sys_w
+        + sys_gap
+        + bright_w
+        + vol_w
+        + wifi_w
+        + bat_w
+        + bat_gap
+        + trash_w
+        + gear_w
+        + pin_w
+        + 12.0;
 
     let start_block = if mods.start { 32.0 } else { 0.0 };
     let side_gap = if is_notch && !is_unified { 6.0 } else { 8.0 };
@@ -116,8 +130,11 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
     let measured_name_w = canvas.measure_text_width(&app_name_display, &canvas.fmt_bar);
     let name_slot_w = (measured_name_w + 2.0).ceil().clamp(28.0, 128.0);
     let fixed_center_w = 9.0 + 26.0 + 20.0 + name_slot_w + 8.0;
-    let avail_for_center = (width_dip - 20.0 - left_block - start_block - side_gap - right_w).max(fixed_center_w);
-    let max_tabs_fit = ((avail_for_center - fixed_center_w) / 24.0).floor().max(1.0) as usize;
+    let avail_for_center =
+        (width_dip - 20.0 - left_block - start_block - side_gap - right_w).max(fixed_center_w);
+    let max_tabs_fit = ((avail_for_center - fixed_center_w) / 24.0)
+        .floor()
+        .max(1.0) as usize;
     let visible_tabs_count = state.open_tabs.len().min(max_tabs_fit);
     let center_w = fixed_center_w + visible_tabs_count as f32 * 24.0;
 
@@ -188,14 +205,7 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         if !is_unified && !is_minimal {
             canvas.draw_glass_surface(cur_left, pill_y, date_w, pill_h, pill_r, &theme, false);
         } else if date_hover {
-            canvas.fill_round_rect(
-                cur_left,
-                pill_y + 2.0,
-                date_w,
-                22.0,
-                hover_r,
-                hover_col,
-            );
+            canvas.fill_round_rect(cur_left, pill_y + 2.0, date_w, 22.0, hover_r, hover_col);
         }
         if date_hover && !is_unified && !is_minimal {
             canvas.stroke_round_rect(cur_left, pill_y, date_w, pill_h, pill_r, 1.0, accent_col);
@@ -225,14 +235,7 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         if !is_unified && !is_minimal {
             canvas.draw_glass_surface(cur_left, pill_y, music_w, pill_h, pill_r, &theme, false);
         } else if music_hover {
-            canvas.fill_round_rect(
-                cur_left,
-                pill_y + 2.0,
-                music_w,
-                22.0,
-                hover_r,
-                hover_col,
-            );
+            canvas.fill_round_rect(cur_left, pill_y + 2.0, music_w, 22.0, hover_r, hover_col);
         }
         if music_hover && !is_unified && !is_minimal {
             canvas.stroke_round_rect(cur_left, pill_y, music_w, pill_h, pill_r, 1.0, accent_col);
@@ -280,11 +283,7 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
                 if is_paused { muted_col } else { text_col },
             );
 
-            let eq_col = if is_paused {
-                muted_col
-            } else {
-                accent_col
-            };
+            let eq_col = if is_paused { muted_col } else { accent_col };
             let eq_x = cur_left + music_w - 22.0;
             let eq_base_y = pill_y + 18.0;
             for i in 0..3 {
@@ -679,7 +678,7 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         } else {
             rgba(163, 230, 53, 0.96)
         };
-        if state.open_popover == Some(crate::state::PopoverKind::BatteryAlert) {
+        if state.open_popover == Some(PopoverKind::BatteryAlert) {
             let warn_rgb = if state.battery.percent <= 20 {
                 (251, 113, 133)
             } else {
@@ -815,196 +814,4 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         },
     );
     state.bar_hitboxes.push((pin_rect, HoverZone::PinToggle));
-}
-
-fn draw_gear_icon(
-    canvas: &LayeredCanvas,
-    cx: f32,
-    cy: f32,
-    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) {
-    canvas.stroke_circle(cx, cy, 3.2, 1.4, color);
-    for i in 0..6 {
-        let ang = (i as f32) * (std::f32::consts::PI / 3.0);
-        let x1 = cx + ang.cos() * 3.8;
-        let y1 = cy + ang.sin() * 3.8;
-        let x2 = cx + ang.cos() * 5.4;
-        let y2 = cy + ang.sin() * 5.4;
-        canvas.draw_line(x1, y1, x2, y2, 1.5, color);
-    }
-}
-
-pub fn draw_pin_icon(
-    canvas: &LayeredCanvas,
-    cx: f32,
-    cy: f32,
-    pinned: bool,
-    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) {
-    if pinned {
-        // Upright locked pushpin
-        canvas.draw_line(cx - 3.0, cy - 4.2, cx + 3.0, cy - 4.2, 1.6, color);
-        canvas.draw_line(cx - 2.0, cy - 4.2, cx - 2.6, cy + 0.5, 1.4, color);
-        canvas.draw_line(cx + 2.0, cy - 4.2, cx + 2.6, cy + 0.5, 1.4, color);
-        canvas.draw_line(cx - 4.2, cy + 0.5, cx + 4.2, cy + 0.5, 1.6, color);
-        canvas.draw_line(cx, cy + 0.5, cx, cy + 5.0, 1.6, color);
-    } else {
-        // Tilted unpinned / auto-hide indicator
-        canvas.draw_line(cx - 0.5, cy - 4.5, cx + 4.0, cy, 1.5, color);
-        canvas.draw_line(cx - 2.5, cy - 1.5, cx + 1.5, cy + 2.5, 1.5, color);
-        canvas.draw_line(cx - 0.5, cy + 0.5, cx - 4.2, cy + 4.2, 1.5, color);
-    }
-}
-
-pub fn draw_music_note(
-    canvas: &LayeredCanvas,
-    cx: f32,
-    cy: f32,
-    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) {
-    canvas.fill_circle(cx - 1.5, cy + 2.5, 2.0, color);
-    canvas.draw_line(cx + 0.3, cy + 2.5, cx + 0.3, cy - 3.6, 1.6, color);
-    canvas.draw_line(cx + 0.3, cy - 3.6, cx + 3.6, cy - 2.6, 1.6, color);
-}
-
-fn draw_sun_icon(
-    canvas: &LayeredCanvas,
-    cx: f32,
-    cy: f32,
-    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) {
-    canvas.stroke_circle(cx, cy, 2.6, 1.4, color);
-    for a in 0..8 {
-        let ang = (a as f32) * std::f32::consts::FRAC_PI_4;
-        let x1 = cx + ang.cos() * 4.2;
-        let y1 = cy + ang.sin() * 4.2;
-        let x2 = cx + ang.cos() * 5.6;
-        let y2 = cy + ang.sin() * 5.6;
-        canvas.draw_line(x1, y1, x2, y2, 1.2, color);
-    }
-}
-
-fn draw_speaker_icon(
-    canvas: &LayeredCanvas,
-    cx: f32,
-    cy: f32,
-    muted: bool,
-    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) {
-    canvas.fill_round_rect(cx - 4.5, cy - 2.0, 2.8, 4.0, 0.8, color);
-    canvas.draw_line(cx - 1.7, cy - 2.0, cx + 1.2, cy - 4.0, 1.4, color);
-    canvas.draw_line(cx + 1.2, cy - 4.0, cx + 1.2, cy + 4.0, 1.4, color);
-    canvas.draw_line(cx + 1.2, cy + 4.0, cx - 1.7, cy + 2.0, 1.4, color);
-    if muted {
-        let err = rgba(251, 113, 133, 1.0);
-        canvas.draw_line(cx + 2.8, cy - 2.0, cx + 6.0, cy + 2.0, 1.4, err);
-        canvas.draw_line(cx + 6.0, cy - 2.0, cx + 2.8, cy + 2.0, 1.4, err);
-    } else {
-        canvas.draw_line(cx + 3.2, cy - 2.0, cx + 4.2, cy, 1.2, color);
-        canvas.draw_line(cx + 4.2, cy, cx + 3.2, cy + 2.0, 1.2, color);
-    }
-}
-
-fn draw_wifi_icon(
-    canvas: &LayeredCanvas,
-    cx: f32,
-    cy: f32,
-    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) {
-    canvas.fill_circle(cx, cy + 2.2, 1.3, color);
-    canvas.draw_line(cx - 3.0, cy - 0.3, cx, cy - 1.6, 1.3, color);
-    canvas.draw_line(cx, cy - 1.6, cx + 3.0, cy - 0.3, 1.3, color);
-    canvas.draw_line(cx - 5.2, cy - 2.8, cx, cy - 4.6, 1.3, color);
-    canvas.draw_line(cx, cy - 4.6, cx + 5.2, cy - 2.8, 1.3, color);
-}
-
-fn draw_battery_icon(
-    canvas: &LayeredCanvas,
-    x: f32,
-    y: f32,
-    pct: u8,
-    charging: bool,
-    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-    plug_color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-    bg_cutout: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) {
-    canvas.stroke_round_rect(x, y, 13.0, 8.0, 1.8, 1.3, color);
-    canvas.fill_round_rect(x + 13.4, y + 2.2, 1.6, 3.6, 0.7, color);
-    let fill_w = ((pct as f32 / 100.0) * 9.5).max(1.5);
-    canvas.fill_round_rect(x + 1.8, y + 1.8, fill_w, 4.4, 0.8, color);
-    if charging {
-        // Subtle cutout halo + Windows taskbar-style AC plug overlay on the left edge
-        canvas.fill_round_rect(x - 1.4, y - 1.2, 6.6, 10.0, 1.6, bg_cutout);
-        // Two prongs pointing up
-        canvas.draw_line(x + 0.6, y - 0.8, x + 0.6, y + 1.6, 1.15, plug_color);
-        canvas.draw_line(x + 3.2, y - 0.8, x + 3.2, y + 1.6, 1.15, plug_color);
-        // Plug body
-        canvas.fill_round_rect(x - 0.2, y + 1.5, 4.2, 3.7, 1.2, plug_color);
-        // Cord stem pointing down
-        canvas.draw_line(x + 1.9, y + 5.2, x + 1.9, y + 7.7, 1.2, plug_color);
-    }
-}
-
-fn draw_recycle_bin_icon(
-    canvas: &LayeredCanvas,
-    cx: f32,
-    cy: f32,
-    has_items: bool,
-    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) {
-    // Handle & lid
-    canvas.draw_line(cx - 2.0, cy - 5.2, cx + 2.0, cy - 5.2, 1.3, color);
-    canvas.draw_line(cx - 4.8, cy - 3.6, cx + 4.8, cy - 3.6, 1.4, color);
-    // Bucket body
-    canvas.draw_line(cx - 3.8, cy - 3.6, cx - 3.0, cy + 4.8, 1.3, color);
-    canvas.draw_line(cx + 3.8, cy - 3.6, cx + 3.0, cy + 4.8, 1.3, color);
-    canvas.draw_line(cx - 3.0, cy + 4.8, cx + 3.0, cy + 4.8, 1.4, color);
-    // Vertical ribs
-    if has_items {
-        canvas.draw_line(cx - 1.2, cy - 1.8, cx - 1.0, cy + 3.0, 1.1, color);
-        canvas.draw_line(cx + 1.2, cy - 1.8, cx + 1.0, cy + 3.0, 1.1, color);
-    } else {
-        canvas.draw_line(cx, cy - 1.8, cx, cy + 3.0, 1.1, color);
-    }
-}
-
-fn format_net_short(bps: u64) -> String {
-    if bps >= 1_048_576 {
-        format!("{:.1}M", bps as f64 / 1_048_576.0)
-    } else if bps >= 1_024 {
-        format!("{}K", bps / 1_024)
-    } else {
-        format!("{}B", bps)
-    }
-}
-
-pub fn truncate_str(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{}…", head)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn truncate_str_handles_ascii_and_unicode() {
-        assert_eq!(truncate_str("TopDeck", 10), "TopDeck");
-        assert_eq!(truncate_str("TopDeck", 7), "TopDeck");
-        assert_eq!(truncate_str("TopDeck Taskbar", 8), "TopDeck…");
-        assert_eq!(truncate_str("café latte", 5), "café…");
-        assert_eq!(truncate_str("abc", 0), "…");
-    }
-
-    #[test]
-    fn format_net_short_scales_units() {
-        assert_eq!(format_net_short(0), "0B");
-        assert_eq!(format_net_short(999), "999B");
-        assert_eq!(format_net_short(1024), "1K");
-        assert_eq!(format_net_short(1_572_864), "1.5M");
-    }
 }
