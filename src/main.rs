@@ -6,6 +6,7 @@ mod windows_api;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -38,8 +39,8 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
     GetWindowLongW, GetWindowRect, IsWindow, KillTimer, LoadCursorW, LoadIconW, PostQuitMessage,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE,
+    RegisterClassW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE,
     HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE, MSG, SM_CXSCREEN,
     SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOW, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR, WM_CLOSE,
@@ -50,6 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_APPBAR_CALLBACK: u32 = WM_USER + 101;
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 const DWM_TNP_RECTDESTINATION: u32 = 0x0000_0001;
 const DWM_TNP_OPACITY: u32 = 0x0000_0004;
 const DWM_TNP_VISIBLE: u32 = 0x0000_0008;
@@ -347,19 +349,15 @@ fn main() {
     let mut state = AppState::new();
     let initial_appbar = state.bar_pinned;
     let init_pos = state.settings.position;
-    if initial_appbar {
-        bar_y_px = register_and_place_appbar(
-            bar_hwnd,
-            init_pos,
-            screen_w_px,
-            screen_h_px,
-            reserved_h_px,
+    bar_y_px = match init_pos {
+        BarPosition::Top => 0,
+        BarPosition::Bottom => (screen_h_px - bar_h_px).max(0),
+    };
+    unsafe {
+        TASKBAR_CREATED_MSG.store(
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            Ordering::Relaxed,
         );
-    } else {
-        bar_y_px = match init_pos {
-            BarPosition::Top => 0,
-            BarPosition::Bottom => (screen_h_px - bar_h_px).max(0),
-        };
     }
 
     let (time_str, date_str, y, m, d) =
@@ -413,7 +411,7 @@ fn main() {
             screen_w_px,
             screen_h_px,
             bar_y_px,
-            appbar_registered: initial_appbar,
+            appbar_registered: false,
             tick_counter: 0,
             was_lbutton_down: false,
             was_pin_hotkey_down: false,
@@ -434,19 +432,28 @@ fn main() {
 
     unsafe {
         let _ = ShowWindow(bar_hwnd, SW_SHOWNOACTIVATE);
+    }
+    let init_y = if initial_appbar {
+        let (ok, top) =
+            register_and_place_appbar(bar_hwnd, init_pos, screen_w_px, screen_h_px, reserved_h_px);
+        with_runtime(|rt| {
+            rt.appbar_registered = ok;
+            rt.bar_y_px = top;
+        });
+        top
+    } else {
+        let wa = work_area_rect(screen_w_px, screen_h_px);
+        let init_h = (HIDDEN_STRIP_DIP * dpi_scale).round().max(4.0) as i32;
+        match init_pos {
+            BarPosition::Top => wa.top,
+            BarPosition::Bottom => (wa.bottom - init_h).max(0),
+        }
+    };
+    unsafe {
         let init_h = if initial_appbar {
             bar_h_px
         } else {
             (HIDDEN_STRIP_DIP * dpi_scale).round().max(4.0) as i32
-        };
-        let init_y = if initial_appbar {
-            bar_y_px
-        } else {
-            let wa = work_area_rect(screen_w_px, screen_h_px);
-            match init_pos {
-                BarPosition::Top => wa.top,
-                BarPosition::Bottom => (wa.bottom - init_h).max(0),
-            }
         };
         let _ = SetWindowPos(
             bar_hwnd,
@@ -479,17 +486,26 @@ fn register_and_place_appbar(
     screen_w_px: i32,
     screen_h_px: i32,
     reserved_h_px: i32,
-) -> i32 {
-    unsafe {
+) -> (bool, i32) {
+    let ok = unsafe {
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             hWnd: hwnd,
             uCallbackMessage: WM_APPBAR_CALLBACK,
             ..Default::default()
         };
-        SHAppBarMessage(ABM_NEW, &mut abd);
+        SHAppBarMessage(ABM_NEW, &mut abd) != 0
+    };
+    if ok {
+        let top = set_appbar_pos(hwnd, pos, screen_w_px, screen_h_px, reserved_h_px);
+        (true, top)
+    } else {
+        let fallback = match pos {
+            BarPosition::Top => 0,
+            BarPosition::Bottom => (screen_h_px - reserved_h_px).max(0),
+        };
+        (false, fallback)
     }
-    set_appbar_pos(hwnd, pos, screen_w_px, screen_h_px, reserved_h_px)
 }
 
 fn set_appbar_pos(
@@ -585,17 +601,27 @@ fn work_area_rect(screen_w_px: i32, screen_h_px: i32) -> RECT {
     rc
 }
 
+fn appbar_work_area_reserved(rt: &AppRuntime) -> bool {
+    let reserved_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+    let wa = work_area_rect(rt.screen_w_px, rt.screen_h_px);
+    match rt.state.settings.position {
+        BarPosition::Top => wa.top >= reserved_h_px,
+        BarPosition::Bottom => wa.bottom <= rt.screen_h_px - reserved_h_px,
+    }
+}
+
 fn ensure_appbar_registered(rt: &mut AppRuntime) -> i32 {
     let reserved_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
     if !rt.appbar_registered {
-        rt.appbar_registered = true;
-        register_and_place_appbar(
+        let (ok, top) = register_and_place_appbar(
             rt.bar_hwnd,
             rt.state.settings.position,
             rt.screen_w_px,
             rt.screen_h_px,
             reserved_h_px,
-        )
+        );
+        rt.appbar_registered = ok;
+        top
     } else {
         set_appbar_pos(
             rt.bar_hwnd,
@@ -1879,6 +1905,30 @@ unsafe extern "system" fn bar_wnd_proc(
                             rt.dirty_pop = true;
                         }
                     }
+                    // Self-heal AppBar registration after Windows logon races or Explorer restarts
+                    if rt.state.bar_pinned
+                        && !rt.state.bar_hidden
+                        && !rt.state.fullscreen_suppressed
+                        && (!rt.appbar_registered || !appbar_work_area_reserved(rt))
+                    {
+                        ensure_appbar_removed(rt);
+                        let top = ensure_appbar_registered(rt);
+                        let new_y = visible_bar_y_px(rt, Some(top));
+                        if new_y != rt.bar_y_px {
+                            rt.bar_y_px = new_y;
+                            let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+                            let _ = SetWindowPos(
+                                rt.bar_hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                rt.bar_y_px,
+                                rt.screen_w_px,
+                                bar_h_px,
+                                SWP_NOACTIVATE,
+                            );
+                            rt.dirty_bar = true;
+                        }
+                    }
                     // Refresh Wi-Fi every 6s off the UI thread (avoid resetting active scan/connect UI)
                     if rt.tick_counter % 120 == 0
                         && !rt.wifi_polling
@@ -1985,7 +2035,32 @@ unsafe extern "system" fn bar_wnd_proc(
             PostQuitMessage(0);
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            let tc = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+            if tc != 0 && msg == tc {
+                with_runtime(|rt| {
+                    rt.appbar_registered = false;
+                    if !rt.state.fullscreen_suppressed && !rt.state.bar_hidden {
+                        let top = ensure_appbar_registered(rt);
+                        rt.bar_y_px = visible_bar_y_px(rt, Some(top));
+                        let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            rt.bar_y_px,
+                            rt.screen_w_px,
+                            bar_h_px,
+                            SWP_NOACTIVATE,
+                        );
+                        redraw_bar(rt);
+                    }
+                });
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
     }
 }
 
