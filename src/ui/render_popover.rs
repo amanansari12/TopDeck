@@ -14,7 +14,7 @@ pub fn popover_dimensions(kind: PopoverKind, state: &AppState) -> (f32, f32) {
                 (310.0, 128.0)
             }
         }
-        PopoverKind::DateTime => (286.0, 232.0),
+        PopoverKind::DateTime => (286.0, 266.0),
         PopoverKind::Brightness => (264.0, 118.0),
         PopoverKind::Volume => {
             let rows = state.audio.sessions.len().min(5);
@@ -499,6 +499,61 @@ fn render_datetime_popover(canvas: &LayeredCanvas, state: &mut AppState, w: f32)
                 rgb_a(theme.text_rgb, 0.90)
             },
         );
+    }
+
+    // Bottom Time Format toggle (12h AM/PM | 24h)
+    let border_col = rgba_t(theme.border_rgba);
+    let fy = 224.0;
+    canvas.draw_line(18.0, fy - 4.0, w - 18.0, fy - 4.0, 1.0, border_col);
+    canvas.draw_text(
+        "Time Format",
+        18.0,
+        fy + 3.0,
+        120.0,
+        26.0,
+        &canvas.fmt_small,
+        TextAlign::Left,
+        muted_col,
+    );
+    let opts = [(false, "12h"), (true, "24h")];
+    for (idx, (is_24, label)) in opts.iter().enumerate() {
+        let btn_w = 50.0;
+        let br = RectF {
+            x: w - 18.0 - (2.0 - idx as f32) * btn_w - (1.0 - idx as f32) * 6.0,
+            y: fy + 4.0,
+            w: btn_w,
+            h: 24.0,
+        };
+        let active = state.settings.behavior.clock_24h == *is_24;
+        canvas.fill_round_rect(
+            br.x,
+            br.y,
+            br.w,
+            br.h,
+            12.0,
+            if active { accent_col } else { chip_col },
+        );
+        if !active {
+            canvas.stroke_round_rect(br.x, br.y, br.w, br.h, 12.0, 1.0, border_col);
+        }
+        canvas.draw_text(
+            label,
+            br.x,
+            br.y,
+            br.w,
+            br.h,
+            &canvas.fmt_small,
+            TextAlign::Center,
+            if active {
+                rgb_a(theme.dark_on_accent, 1.0)
+            } else {
+                text_col
+            },
+        );
+        state.popover_actions.push(HitAction {
+            rect: br,
+            action: PopoverAction::SettingsPickClockFormat(*is_24),
+        });
     }
 }
 

@@ -296,6 +296,7 @@ pub struct BehaviorSettings {
     pub startup: bool,
     pub border_glow: bool,
     pub battery_alert_pct: u8, // 0 = Off, 20 = <20%, 30 = <30%
+    pub clock_24h: bool,       // true = 24-hour (15:04), false = 12-hour (3:04 PM)
 }
 
 impl Default for BehaviorSettings {
@@ -308,6 +309,7 @@ impl Default for BehaviorSettings {
             startup: false,
             border_glow: false,
             battery_alert_pct: 20,
+            clock_24h: true,
         }
     }
 }
@@ -759,6 +761,7 @@ pub enum PopoverAction {
     SettingsToggleModule(ModuleToggle),
     SettingsToggleBehavior(BehaviorToggle),
     SettingsPickBatteryAlert(u8),
+    SettingsPickClockFormat(bool),
     SettingsResetDefaults,
     SettingsClose,
 }
@@ -1554,6 +1557,7 @@ fn apply_settings_str(settings: &mut AppSettings, raw: &str) {
                     };
                 }
             }
+            "beh_clock_24h" => settings.behavior.clock_24h = b,
             _ => {}
         }
     }
@@ -1564,7 +1568,7 @@ fn format_settings_str(s: &AppSettings) -> String {
         "theme={}\nstyle={}\nposition={}\nradius={}\naccent={},{},{}\n\
          mod_start={}\nmod_date={}\nmod_music={}\nmod_stats={}\nmod_net={}\nmod_bright={}\n\
          mod_vol={}\nmod_wifi={}\nmod_bat={}\nmod_bin={}\n\
-         beh_autohide={}\nbeh_fullscreen={}\nbeh_hover_music={}\nbeh_click_ctrl={}\nbeh_startup={}\nbeh_border_glow={}\nbeh_bat_alert={}\n",
+         beh_autohide={}\nbeh_fullscreen={}\nbeh_hover_music={}\nbeh_click_ctrl={}\nbeh_startup={}\nbeh_border_glow={}\nbeh_bat_alert={}\nbeh_clock_24h={}\n",
         s.theme.id_str(),
         s.style.id_str(),
         s.position.id_str(),
@@ -1589,6 +1593,7 @@ fn format_settings_str(s: &AppSettings) -> String {
         s.behavior.startup as u8,
         s.behavior.border_glow as u8,
         s.behavior.battery_alert_pct,
+        s.behavior.clock_24h as u8,
     )
 }
 
@@ -1710,10 +1715,12 @@ mod tests {
         s.behavior.startup = true;
         s.behavior.border_glow = true;
         s.behavior.battery_alert_pct = 30;
+        s.behavior.clock_24h = false;
 
         let text = format_settings_str(&s);
         let mut parsed = AppSettings::default();
         assert!(!parsed.behavior.border_glow);
+        assert!(parsed.behavior.clock_24h);
         apply_settings_str(&mut parsed, &text);
 
         assert_eq!(parsed.theme, ThemeId::FrostedSnow);
@@ -1727,6 +1734,7 @@ mod tests {
         assert!(parsed.behavior.startup);
         assert!(parsed.behavior.border_glow);
         assert_eq!(parsed.behavior.battery_alert_pct, 30);
+        assert!(!parsed.behavior.clock_24h);
 
         apply_settings_str(
             &mut parsed,

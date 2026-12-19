@@ -362,7 +362,8 @@ fn main() {
         };
     }
 
-    let (time_str, date_str, y, m, d) = system::read_local_datetime();
+    let (time_str, date_str, y, m, d) =
+        system::read_local_datetime(state.settings.behavior.clock_24h);
     state.time_str = time_str;
     state.date_str = date_str;
     state.today_year = y;
@@ -671,7 +672,7 @@ fn maybe_schedule_bar_hide(rt: &mut AppRuntime) {
         && !rt.state.bar_hidden
         && !rt.state.cursor_in_bar
         && !rt.state.cursor_in_popover
-        && rt.state.open_popover.is_none()
+        && matches!(rt.state.open_popover, None | Some(PopoverKind::BatteryAlert))
         && rt.state.bar_hide_deadline.is_none()
     {
         rt.state.bar_hide_deadline = Some(Instant::now() + Duration::from_millis(320));
@@ -846,25 +847,46 @@ fn sync_popover_window(rt: &mut AppRuntime) {
     let w_px = (w_dip * rt.dpi_scale).round() as i32;
     let h_px = (h_dip * rt.dpi_scale).round() as i32;
 
-    let zone = popover_trigger_zone(kind);
+    let (pop_x_px, pop_y_px) =
+        if kind == PopoverKind::BatteryAlert && (rt.state.bar_hidden || !rt.state.bar_pinned) {
+            let wa = work_area_rect(rt.screen_w_px, rt.screen_h_px);
+            let margin_px = (12.0 * rt.dpi_scale).round() as i32;
+            let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+            let gap_px = (6.0 * rt.dpi_scale).round() as i32;
+            let top_y = if !rt.state.bar_hidden && rt.state.settings.position == BarPosition::Top {
+                (rt.bar_y_px + bar_h_px + gap_px).min((rt.screen_h_px - h_px - 8).max(8))
+            } else {
+                wa.top + margin_px
+            };
+            (
+                (wa.right - w_px - margin_px).max(wa.left + margin_px),
+                top_y,
+            )
+        } else {
+            let zone = popover_trigger_zone(kind);
 
-    let anchor_cx_dip = rt
-        .state
-        .bar_hitboxes
-        .iter()
-        .find(|(_, z)| *z == zone)
-        .map(|(r, _)| r.x + r.w * 0.5)
-        .unwrap_or((rt.screen_w_px as f32 / rt.dpi_scale) * 0.5);
+            let anchor_cx_dip = rt
+                .state
+                .bar_hitboxes
+                .iter()
+                .find(|(_, z)| *z == zone)
+                .map(|(r, _)| r.x + r.w * 0.5)
+                .unwrap_or((rt.screen_w_px as f32 / rt.dpi_scale) * 0.5);
 
-    let screen_w_dip = rt.screen_w_px as f32 / rt.dpi_scale;
-    let pop_x_dip = (anchor_cx_dip - w_dip * 0.5).clamp(12.0, (screen_w_dip - w_dip - 12.0).max(12.0));
-    let pop_x_px = (pop_x_dip * rt.dpi_scale).round() as i32;
-    let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
-    let gap_px = (6.0 * rt.dpi_scale).round() as i32;
-    let pop_y_px = match rt.state.settings.position {
-        BarPosition::Top => (rt.bar_y_px + bar_h_px + gap_px).min((rt.screen_h_px - h_px - 8).max(8)),
-        BarPosition::Bottom => (rt.bar_y_px - h_px - gap_px).max(8),
-    };
+            let screen_w_dip = rt.screen_w_px as f32 / rt.dpi_scale;
+            let pop_x_dip = (anchor_cx_dip - w_dip * 0.5)
+                .clamp(12.0, (screen_w_dip - w_dip - 12.0).max(12.0));
+            let pop_x_px = (pop_x_dip * rt.dpi_scale).round() as i32;
+            let bar_h_px = (BAR_HEIGHT_DIP * rt.dpi_scale).round() as i32;
+            let gap_px = (6.0 * rt.dpi_scale).round() as i32;
+            let pop_y_px = match rt.state.settings.position {
+                BarPosition::Top => {
+                    (rt.bar_y_px + bar_h_px + gap_px).min((rt.screen_h_px - h_px - 8).max(8))
+                }
+                BarPosition::Bottom => (rt.bar_y_px - h_px - gap_px).max(8),
+            };
+            (pop_x_px, pop_y_px)
+        };
 
     let thumb_rect = prepare_dwm_thumbnail(rt, kind, pop_x_px, pop_y_px, w_dip);
 
@@ -1172,7 +1194,9 @@ unsafe extern "system" fn bar_wnd_proc(
                     rt.dirty_bar = true;
                 }
 
-                if rt.state.pinned_popover.is_none() {
+                if rt.state.pinned_popover.is_none()
+                    && rt.state.open_popover != Some(PopoverKind::BatteryAlert)
+                {
                     let allow_info_hover = rt.state.settings.behavior.hover_music;
                     let allow_ctrl_hover = !rt.state.settings.behavior.click_controls;
                     let hover_pop = match zone {
@@ -1239,6 +1263,7 @@ unsafe extern "system" fn bar_wnd_proc(
                 }
                 if rt.state.open_popover.is_some()
                     && rt.state.pinned_popover.is_none()
+                    && rt.state.open_popover != Some(PopoverKind::BatteryAlert)
                     && !rt.state.cursor_in_popover
                 {
                     rt.state.popover_leave_deadline =
@@ -1726,7 +1751,7 @@ unsafe extern "system" fn bar_wnd_proc(
                         if !rt.state.bar_pinned
                             && !rt.state.cursor_in_bar
                             && !rt.state.cursor_in_popover
-                            && rt.state.open_popover.is_none()
+                            && matches!(rt.state.open_popover, None | Some(PopoverKind::BatteryAlert))
                             && !cursor_in_bar_band(rt)
                         {
                             set_bar_hidden(rt, true);
@@ -1806,7 +1831,8 @@ unsafe extern "system" fn bar_wnd_proc(
                     }
                 }
                 if rt.tick_counter % 40 == 0 {
-                    let (t, d, y, m, day) = system::read_local_datetime();
+                    let (t, d, y, m, day) =
+                        system::read_local_datetime(rt.state.settings.behavior.clock_24h);
                     if rt.state.time_str != t || rt.state.date_str != d {
                         rt.state.time_str = t;
                         rt.state.date_str = d;
@@ -1865,6 +1891,19 @@ unsafe extern "system" fn bar_wnd_proc(
                             let _ = tx.send(WifiTaskResult::Polled(system::read_wifi()));
                         });
                     }
+                }
+
+                // Retry a pending armed low-battery alert once fullscreen or pinned popovers clear
+                if rt.state.bat_alert_armed
+                    && rt.state.battery.has_battery
+                    && !rt.state.battery.charging
+                    && rt.state.settings.behavior.battery_alert_pct > 0
+                    && rt.state.battery.percent <= rt.state.settings.behavior.battery_alert_pct
+                    && !rt.state.fullscreen_suppressed
+                    && rt.state.pinned_popover.is_none()
+                    && rt.state.open_popover != Some(PopoverKind::BatteryAlert)
+                {
+                    check_battery_alert(rt);
                 }
 
                 if rt.dirty_bar && !rt.state.fullscreen_suppressed {
@@ -2696,6 +2735,9 @@ fn handle_popover_action(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32)
             rt.state.cal_month = rt.state.today_month;
             rt.dirty_pop = true;
         }
+        PopoverAction::SettingsPickClockFormat(is_24) => {
+            apply_clock_format(rt, is_24);
+        }
         _ => {}
     }
 }
@@ -2963,10 +3005,20 @@ fn handle_settings_action(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32
             rt.dirty_settings = true;
             check_battery_alert(rt);
         }
+        PopoverAction::SettingsPickClockFormat(is_24) => {
+            apply_clock_format(rt, is_24);
+        }
         PopoverAction::SettingsResetDefaults => {
             let was_pinned = !rt.state.settings.behavior.auto_hide;
             let prev_pos = rt.state.settings.position;
             rt.state.settings = AppSettings::default();
+            let (t, d, y, m, day) =
+                system::read_local_datetime(rt.state.settings.behavior.clock_24h);
+            rt.state.time_str = t;
+            rt.state.date_str = d;
+            rt.state.today_year = y;
+            rt.state.today_month = m;
+            rt.state.today_day = day;
             std::thread::spawn(|| system::set_windows_startup(false));
             rt.state.save_settings();
             if !was_pinned {
@@ -2991,6 +3043,24 @@ fn handle_settings_action(rt: &mut AppRuntime, action: PopoverAction, x_dip: f32
     }
 }
 
+fn apply_clock_format(rt: &mut AppRuntime, is_24: bool) {
+    rt.state.settings.behavior.clock_24h = is_24;
+    let (t, d, y, m, day) = system::read_local_datetime(is_24);
+    rt.state.time_str = t;
+    rt.state.date_str = d;
+    rt.state.today_year = y;
+    rt.state.today_month = m;
+    rt.state.today_day = day;
+    rt.state.save_settings();
+    rt.dirty_bar = true;
+    if rt.state.open_popover == Some(PopoverKind::DateTime) {
+        rt.dirty_pop = true;
+    }
+    if rt.state.settings_open {
+        rt.dirty_settings = true;
+    }
+}
+
 fn check_battery_alert(rt: &mut AppRuntime) {
     let threshold = rt.state.settings.behavior.battery_alert_pct;
     let bat = &rt.state.battery;
@@ -3007,9 +3077,8 @@ fn check_battery_alert(rt: &mut AppRuntime) {
         return;
     }
     if rt.state.bat_alert_armed
-        && bat.percent < threshold
+        && bat.percent <= threshold
         && !rt.state.fullscreen_suppressed
-        && !rt.state.bar_hidden
         && rt.state.pinned_popover.is_none()
     {
         let now = Instant::now();
@@ -3020,7 +3089,9 @@ fn check_battery_alert(rt: &mut AppRuntime) {
         rt.state.bat_alert_started_at = Some(now);
         rt.state.bat_alert_deadline = Some(now + Duration::from_secs(3));
         rt.dirty_pop = true;
-        rt.dirty_bar = true;
+        if !rt.state.bar_hidden {
+            rt.dirty_bar = true;
+        }
     }
 }
 

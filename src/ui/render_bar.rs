@@ -60,14 +60,11 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
     let is_minimal = bar_style == BarStyle::Minimal;
 
     // Precompute widths & positions
+    let dt_label = format!("{} • {}", state.time_str, state.date_str);
+    let dt_pad = if theme.is_cyber { 7.0 } else { 6.0 };
     let date_w = if mods.date {
-        if theme.is_cyber {
-            152.0
-        } else if is_notch {
-            118.0
-        } else {
-            130.0
-        }
+        let measured = canvas.measure_text_width(&dt_label, fmt_main);
+        (measured + dt_pad * 2.0).ceil().clamp(96.0, 210.0)
     } else {
         0.0
     };
@@ -116,8 +113,9 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         .map(|t| t.name.as_str())
         .unwrap_or("Desktop");
     let app_name_display = truncate_str(active_app_name, 18);
-    let name_slot_w = ((app_name_display.chars().count() as f32) * 6.6 + 8.0).clamp(62.0, 128.0);
-    let fixed_center_w = 9.0 + 26.0 + 20.0 + name_slot_w + 10.0;
+    let measured_name_w = canvas.measure_text_width(&app_name_display, &canvas.fmt_bar);
+    let name_slot_w = (measured_name_w + 2.0).ceil().clamp(28.0, 128.0);
+    let fixed_center_w = 9.0 + 26.0 + 20.0 + name_slot_w + 8.0;
     let avail_for_center = (width_dip - 20.0 - left_block - start_block - side_gap - right_w).max(fixed_center_w);
     let max_tabs_fit = ((avail_for_center - fixed_center_w) / 24.0).floor().max(1.0) as usize;
     let visible_tabs_count = state.open_tabs.len().min(max_tabs_fit);
@@ -202,8 +200,6 @@ pub fn render_bar(canvas: &LayeredCanvas, state: &mut AppState, width_dip: f32) 
         if date_hover && !is_unified && !is_minimal {
             canvas.stroke_round_rect(cur_left, pill_y, date_w, pill_h, pill_r, 1.0, accent_col);
         }
-        let dt_label = format!("{} • {}", state.time_str, state.date_str);
-        let dt_pad = if theme.is_cyber { 8.0 } else { 6.0 };
         canvas.draw_text(
             &dt_label,
             cur_left + dt_pad,

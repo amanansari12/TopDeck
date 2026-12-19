@@ -636,7 +636,7 @@ fn render_behavior_tab(
 
     // Low Battery Alert Threshold Selector (Off | 30% | 20%)
     let ay = 66.0 + items.len() as f32 * (row_h + 7.0) + 2.0;
-    let ah = 48.0;
+    let ah = 46.0;
     let border_col = rgba_t(theme.border_rgba);
     let accent_col = rgb_a(theme.accent_rgb, 1.0);
     canvas.fill_round_rect(bx, ay, bw, ah, 12.0, chip_col);
@@ -644,7 +644,7 @@ fn render_behavior_tab(
     canvas.draw_text(
         "Low Battery Alert",
         bx + 14.0,
-        ay + 7.0,
+        ay + 6.0,
         240.0,
         17.0,
         &canvas.fmt_semi,
@@ -652,9 +652,9 @@ fn render_behavior_tab(
         text_col,
     );
     canvas.draw_text(
-        "Show a 3s warning popover when battery drops below threshold",
+        "Show a 3s warning popover when battery hits threshold",
         bx + 14.0,
-        ay + 24.0,
+        ay + 23.0,
         bw - 208.0,
         16.0,
         &canvas.fmt_small,
@@ -667,7 +667,7 @@ fn render_behavior_tab(
         let btn_x = bx + bw - 180.0 + idx as f32 * (btn_w + 5.0);
         let br = RectF {
             x: btn_x,
-            y: ay + 11.0,
+            y: ay + 10.0,
             w: btn_w,
             h: 26.0,
         };
@@ -703,13 +703,80 @@ fn render_behavior_tab(
         });
     }
 
-    canvas.fill_round_rect(bx, 390.0, bw, 38.0, 12.0, chip_col);
+    // Clock Format Selector (12h AM/PM | 24h)
+    let cy = ay + ah + 7.0;
+    let ch = 46.0;
+    canvas.fill_round_rect(bx, cy, bw, ch, 12.0, chip_col);
+    canvas.stroke_round_rect(bx, cy, bw, ch, 12.0, 1.0, border_col);
+    canvas.draw_text(
+        "Clock Format",
+        bx + 14.0,
+        cy + 6.0,
+        240.0,
+        17.0,
+        &canvas.fmt_semi,
+        TextAlign::Left,
+        text_col,
+    );
+    canvas.draw_text(
+        "Choose 12-hour (AM/PM) or 24-hour taskbar clock",
+        bx + 14.0,
+        cy + 23.0,
+        bw - 196.0,
+        16.0,
+        &canvas.fmt_small,
+        TextAlign::Left,
+        muted_col,
+    );
+    let clock_opts = [(false, "12h"), (true, "24h")];
+    for (idx, (is_24, label)) in clock_opts.iter().enumerate() {
+        let btn_w = 54.0;
+        let btn_x = bx + bw - 121.0 + idx as f32 * (btn_w + 5.0);
+        let br = RectF {
+            x: btn_x,
+            y: cy + 10.0,
+            w: btn_w,
+            h: 26.0,
+        };
+        let active = state.settings.behavior.clock_24h == *is_24;
+        canvas.fill_round_rect(
+            br.x,
+            br.y,
+            br.w,
+            br.h,
+            13.0,
+            if active { accent_col } else { chip_col },
+        );
+        if !active {
+            canvas.stroke_round_rect(br.x, br.y, br.w, br.h, 13.0, 1.0, border_col);
+        }
+        canvas.draw_text(
+            label,
+            br.x,
+            br.y,
+            br.w,
+            br.h,
+            &canvas.fmt_small,
+            TextAlign::Center,
+            if active {
+                rgb_a(theme.dark_on_accent, 1.0)
+            } else {
+                text_col
+            },
+        );
+        state.settings_actions.push(HitAction {
+            rect: br,
+            action: PopoverAction::SettingsPickClockFormat(*is_24),
+        });
+    }
+
+    canvas.fill_round_rect(bx, 429.0, bw, 28.0, 10.0, chip_col);
     canvas.draw_text(
         "Shortcuts: Ctrl+Alt+P toggles Pin/Auto-Hide · Ctrl+Alt+Q quits safely",
         bx + 14.0,
-        390.0,
+        429.0,
         bw - 28.0,
-        38.0,
+        28.0,
         &canvas.fmt_small,
         TextAlign::Left,
         muted_col,

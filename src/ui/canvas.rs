@@ -20,7 +20,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -87,6 +87,7 @@ pub struct LayeredCanvas {
     pub fmt_bar: IDWriteTextFormat,
     pub fmt_bar_mono: IDWriteTextFormat,
     pub fmt_cyber: IDWriteTextFormat,
+    dwrite_factory: IDWriteFactory,
     wic_factory: Option<IWICImagingFactory>,
     solid_brush: Option<ID2D1SolidColorBrush>,
     icon_cache: RefCell<HashMap<String, (Option<ID2D1Bitmap>, Option<Instant>)>>,
@@ -268,6 +269,7 @@ impl LayeredCanvas {
                 fmt_bar,
                 fmt_bar_mono,
                 fmt_cyber,
+                dwrite_factory,
                 wic_factory,
                 solid_brush,
                 icon_cache: RefCell::new(HashMap::new()),
@@ -599,6 +601,27 @@ impl LayeredCanvas {
             &self.fmt_cyber
         } else {
             &self.fmt_bar_mono
+        }
+    }
+
+    pub fn measure_text_width(&self, text: &str, fmt: &IDWriteTextFormat) -> f32 {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        if wide.is_empty() {
+            return 0.0;
+        }
+        unsafe {
+            let Ok(layout) = self
+                .dwrite_factory
+                .CreateTextLayout(&wide, fmt, 2000.0, 64.0)
+            else {
+                return (text.chars().count() as f32) * 6.5;
+            };
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                metrics.widthIncludingTrailingWhitespace.max(0.0)
+            } else {
+                (text.chars().count() as f32) * 6.5
+            }
         }
     }
 
